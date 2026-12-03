@@ -2,15 +2,25 @@
 
 WiMap 无线感知实验的多设备采集工作台。浏览器可以编辑实验方案、控制设备并预览原始文件清单，采集后的清洗和对齐由下游工具完成。
 
-## 本地启动
+## Windows 一键启动，Mac 通过 Tailscale 访问
 
-在仓库根目录使用 Node.js 22 或更高版本。项目只用 Node.js 和浏览器原生模块，无需安装依赖或构建前端。
+Windows 需要 Node.js 22 或更高版本，以及已登录的 Tailscale。项目使用原生 Node.js 和浏览器模块，无需安装 npm 依赖或构建前端。
+
+1. 在 Windows 双击仓库根目录的 `Start-Acquire.cmd`，或在仓库中运行 `npm run up`。启动器在本地健康检查和 Tailscale TCP 转发就绪后输出访问地址。重复启动会复用健康的实例。
+2. Windows 打开 [本地工作台](http://127.0.0.1:4173/)。Mac 登录同一 tailnet 后，打开 [win:4173](http://win:4173/) 或 [100.93.55.50:4173](http://100.93.55.50:4173/)。Mac 上的 `127.0.0.1:4173` 指向 Mac 自身，这台 Mac 的 Orca 正在该地址监听。可用 `curl -i http://win:4173/healthz` 确认响应为 HTTP 200，JSON 中的 `pid` 对应 Windows 上的 Node 进程。
+3. 在 Windows 运行 `npm run status` 查看计划任务、Node PID、本地健康检查、转发规则和访问地址。双击 `Stop-Acquire.cmd` 或运行 `npm run down` 即可停止服务、注销计划任务并关闭 TCP 4173 转发。停止时会比对 443 和 8443 的 Serve/Funnel 配置。
+
+启动器为当前用户注册隐藏的登录任务 `WiMap-Acquire-Controller` 并立即运行。Node 只监听 Windows 回环地址，Tailscale Serve 为 tailnet 提供 TCP 4173 转发。监督进程在 Node 退出或连续三次健康检查失败后重启子进程，重试间隔最长 30 秒。它每 15 秒检查 Tailscale，在重连、系统唤醒或转发规则缺失后恢复转发。日志位于 `%LOCALAPPDATA%\WiMap-Acquire\logs`。服务重启会清空内存中的采集状态。
+
+## 手动运行
+
+需要前台运行时，在仓库根目录执行以下命令。
 
 ```sh
 npm start
 ```
 
-打开 [本地工作台](http://127.0.0.1:4173)。用 Ctrl+C 停止服务。需要修改端口时，可在 PowerShell 中先执行 `$env:PORT = '4180'`。
+默认地址为 `http://127.0.0.1:4173/`，用 Ctrl+C 停止。独立服务支持环境变量 `HOST`、`PORT`，也可用 `npm start -- --port 4180` 覆盖端口。Windows 一键启动器固定管理 4173。
 
 ## 完成一次采集
 
@@ -54,4 +64,4 @@ npm run check
 npm test
 ```
 
-第一条命令检查前后端模块语法。测试覆盖模板往返、校验、同步触发、异常恢复、编号边界，以及通过 HTTP 完成一次采集并读取清单的流程。
+第一条命令检查前后端模块语法。测试覆盖模板往返、校验、同步触发、异常恢复、编号边界、完整 HTTP 采集流程、健康检查、启动参数，以及 Tailscale IP 和 MagicDNS 地址的同源校验。Windows 上还会检查 PowerShell 启动器的语法。

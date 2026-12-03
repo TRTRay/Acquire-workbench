@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 import { Workbench } from './src/workbench.js';
 import { InputError, validatePlan } from './src/plan.js';
 
@@ -21,6 +22,18 @@ async function readJson(request) {
   catch { throw new InputError('Enter valid JSON.'); }
 }
 
+function checkOrigin(headers) {
+  if (headers.origin === undefined) return;
+  const protocol = (headers['x-forwarded-proto'] ?? 'http').split(',')[0].trim().toLowerCase();
+  if (['http', 'https'].includes(protocol) && headers.host && !/[\\/?#@,\s]/.test(headers.host)) {
+    try {
+      const expected = new URL(protocol + '://' + headers.host).origin;
+      if (headers.origin.toLowerCase() === expected) return;
+    } catch { /* Invalid Host header. */ }
+  }
+  throw new InputError('Unexpected request origin.', 403);
+}
+
 export function createWorkbenchServer(workbench = new Workbench()) {
   return createServer(async (request, response) => {
     const send = (status, data, type = 'application/json') => {
@@ -31,6 +44,7 @@ export function createWorkbenchServer(workbench = new Workbench()) {
     try {
       const path = new URL(request.url, 'http://localhost').pathname;
       if (request.method === 'GET') {
+        if (path === '/healthz') return send(200, { ok: true, port: request.socket.localPort, pid: process.pid });
         if (path === '/api/state') return send(200, workbench.snapshot());
         if (path.startsWith('/api/runs/')) {
           const run = workbench.runs.find(entry => entry.id === path.slice(10));
@@ -42,8 +56,7 @@ export function createWorkbenchServer(workbench = new Workbench()) {
           return send(200, await readFile(new URL('./public' + file, import.meta.url)), assets.get(path));
         }
       } else {
-        const origin = request.headers.origin;
-        if (origin && origin !== 'http://' + request.headers.host) throw new InputError('Unexpected request origin.', 403);
+        checkOrigin(request.headers);
         if (request.method === 'POST' && path === '/api/validate') {
           return send(200, validatePlan(await readJson(request)));
         }
@@ -66,10 +79,16 @@ export function createWorkbenchServer(workbench = new Workbench()) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const port = Number(process.env.PORT || 4173);
+  const { values } = parseArgs({ options: { port: { type: 'string' } } });
+  const input = values.port ?? process.env.PORT ?? '4173';
+  const port = Number(input);
+  if (!/^\d+$/.test(input) || !Number.isInteger(port) || port > 65535) {
+    throw new Error('PORT or --port must be an integer between 0 and 65535.');
+  }
+  const host = process.env.HOST || '127.0.0.1';
   const server = createWorkbenchServer();
   server.on('error', error => { console.error(error.message); process.exitCode = 1; });
-  server.listen(port, '127.0.0.1', () => {
-    console.log('WiMap Acquire is running at http://127.0.0.1:' + server.address().port);
+  server.listen(port, host, () => {
+    console.log('WiMap Acquire is running at http://' + (host.includes(':') ? '[' + host + ']' : host) + ':' + server.address().port);
   });
 }

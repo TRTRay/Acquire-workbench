@@ -6,6 +6,9 @@
   "engines": { "node": ">=22" },
   "scripts": {
     "start": "node server.js",
+    "up": "Start-Acquire.cmd",
+    "down": "Stop-Acquire.cmd",
+    "status": "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/acquire-ctl.ps1 -Action status",
     "test": "node --test",
     "check": "node --check server.js && node --check src/plan.js && node --check src/adapters.js && node --check src/workbench.js && node --check public/app.js && node --check public/editor.js && node --check public/topology.js && node --check public/ui.js"
   }

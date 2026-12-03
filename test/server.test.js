@@ -2,15 +2,77 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createWorkbenchServer } from '../server.js';
 
 const template = JSON.parse(readFileSync(new URL('../examples/template.json', import.meta.url)));
 
-test('UI assets, plan import, acquisition commands and manifest through the HTTP entry point', async t => {
+async function listen(t) {
   const server = createWorkbenchServer();
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
+  return server;
+}
+
+test('health reports the serving port and PID without changing workbench state', async t => {
+  const server = await listen(t);
+  const port = server.address().port;
+  const base = 'http://127.0.0.1:' + port;
+  const state = await (await fetch(base + '/api/state')).json();
+  const response = await fetch(base + '/healthz');
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /application\/json/);
+  assert.deepEqual(await response.json(), { ok: true, port, pid: process.pid });
+  assert.deepEqual(await (await fetch(base + '/api/state')).json(), state);
+});
+
+test('mutating requests validate the origin against the incoming Host and protocol', async t => {
+  const server = await listen(t);
+  async function configure(headers) {
+    const req = httpRequest({ hostname: '127.0.0.1', port: server.address().port,
+      path: '/api/commands/configure', method: 'POST', headers });
+    const response = once(req, 'response');
+    req.end();
+    const [res] = await response;
+    res.resume();
+    return res.statusCode;
+  }
+  for (const host of ['100.93.55.50:4173', 'win:4173', 'win.tailbf14fe.ts.net:4173', 'localhost:4173', '127.0.0.1:4173']) {
+    assert.equal(await configure({ Host: host, Origin: 'http://' + host }), 200, host);
+  }
+  const forwarded = { Host: 'win:4173', 'X-Forwarded-Proto': 'https' };
+  assert.equal(await configure({ ...forwarded, Origin: 'https://win:4173' }), 200);
+  assert.equal(await configure({ ...forwarded, Origin: 'http://win:4173' }), 403);
+  for (const origin of ['http://evil.example', 'http://win:4174', 'https://win:4173', 'null', '']) {
+    assert.equal(await configure({ Host: 'win:4173', Origin: origin }), 403, origin);
+  }
+});
+
+test('standalone server uses HOST and accepts a CLI port override', async t => {
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../server.js', import.meta.url)), '--port=0'], {
+    env: { ...process.env, HOST: 'localhost', PORT: 'invalid' }, stdio: ['ignore', 'pipe', 'pipe']
+  });
+  const exited = once(child, 'exit');
+  t.after(async () => { child.kill(); await exited; });
+  const first = await Promise.race([once(child.stdout, 'data'), exited]);
+  const match = /http:\/\/localhost:(\d+)/.exec(String(first[0]));
+  assert.ok(match, 'server should listen on the configured host and an ephemeral port');
+  assert.deepEqual(await (await fetch(match[0] + '/healthz')).json(), { ok: true, port: Number(match[1]), pid: child.pid });
+});
+
+test('the launcher parses in Windows PowerShell', { skip: process.platform !== 'win32' }, () => {
+  const script = fileURLToPath(new URL('../scripts/acquire-ctl.ps1', import.meta.url));
+  const check = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    '$e=$null; [void][Management.Automation.Language.Parser]::ParseFile($env:LAUNCHER_SCRIPT,[ref]$null,[ref]$e); if($e){$e; exit 1}'],
+  { env: { ...process.env, LAUNCHER_SCRIPT: script }, encoding: 'utf8' });
+  assert.equal(check.status, 0, check.error?.message ?? check.stdout + check.stderr);
+});
+
+test('UI assets, plan import, acquisition commands and manifest through the HTTP entry point', async t => {
+  const server = await listen(t);
   const request = (path, opts) => fetch('http://127.0.0.1:' + server.address().port + path, opts);
   for (const path of ['/', '/styles.css', '/app.js','/ui.js','/topology.js','/editor.js','/favicon.svg']) {
     const r = await request(path);
