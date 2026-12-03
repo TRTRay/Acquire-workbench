@@ -1,0 +1,12 @@
+{
+  "name": "wimap-acquire",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test",
+    "check": "node --check server.js && node --check src/plan.js && node --check src/adapters.js && node --check src/workbench.js && node --check public/app.js && node --check public/editor.js && node --check public/topology.js && node --check public/ui.js"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "experiment_batch": "2025-04-06",
+  "task": "tracking",
+  "modal": ["wifi", "mmv", "robot", "acoustic"],
+  "index_range": [1, 60],
+  "wifi": {
+    "tx_position": [8.5, 9.96, 0.8],
+    "rx_positions": {
+      "rx1": [5.3, 11.56, 0.8],
+      "rx2": [5.3, 8.36, 0.8]
+    },
+    "sample_rate": 1000,
+    "bandwidth": 20000000
+  },
+  "mmv": { "position": [8.5, 9.96, 0.8], "trace_sample_rate": 20 },
+  "robot": { "velocity": 0.4, "sample_rate": 10 },
+  "acoustic": { "frequency": 48000 }
+}

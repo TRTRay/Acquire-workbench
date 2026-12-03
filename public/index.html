@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>WiMap Acquire · Acquisition console</title>
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="mast"><div class="mast-inner">
+    <a class="brand" href="#console"><img src="/favicon.svg" width="36" height="36" alt="">WiMap <span>Acquire</span></a>
+    <nav aria-label="Workbench">
+      <a href="#console" data-page="console">Console</a>
+      <a href="#plan" data-page="plan">Experiment plan</a>
+      <a href="#runs" data-page="runs">Run history</a>
+    </nav>
+    <span class="mode"><i></i> Demo mode</span>
+  </div></header>
+  <main>
+    <div id="notice" role="status" hidden></div>
+    <section id="console" class="view">
+      <div class="page-title"><div><h1>Acquisition console</h1><p id="scenario">Connecting to the workbench…</p></div>
+        <div class="actions"><a class="button" href="#plan"><span data-icon="sliders"></span>Edit plan</a>
+          <button class="primary" id="trigger" disabled>Connecting</button></div></div>
+      <div class="metrics" id="metrics"></div>
+      <div class="dashboard">
+        <section class="card map-card"><div class="card-head"><div><h2>Device topology</h2><p>XY projection of the experiment layout</p></div>
+          <span class="sheet-label"><span data-icon="layers"></span>Plan view</span></div>
+          <div class="map"><canvas id="topology" role="img" aria-label="Top-down layout of the active sensing devices"></canvas>
+            <div class="map-caption"><i></i> LOCAL COORDINATES</div>
+            <div class="zoom"><button id="zoom-out" aria-label="Zoom out">−</button><button id="zoom-in" aria-label="Zoom in">+</button><button id="fit" aria-label="Fit devices to view" title="Fit devices to view"><span data-icon="fit"></span></button></div>
+          </div>
+          <div class="legend"><span><i class="tx"></i>Transmitter</span><span><i class="rx"></i>Receiver</span><span><i class="robot"></i>Simulated robot</span></div>
+        </section>
+        <section class="card device-card"><div class="card-head"><div><h2>Device registry</h2><p>Select a node to inspect its parameters</p></div><span class="counter" id="node-count">0</span></div>
+          <div id="devices"></div><div class="card-foot" id="ready-note"></div>
+        </section>
+        <section class="card event-card"><div class="card-head"><div><h2>Event log</h2><p>Controller and device acknowledgements</p></div>
+          <label class="sr-only" for="event-filter">Filter events</label><select id="event-filter" class="compact"><option value="all">All events</option><option value="control">Controller</option><option value="device">Devices</option><option value="error">Errors</option></select></div>
+          <div id="events" class="events"></div></section>
+        <section class="card"><div class="card-head"><div><h2>Artifact manifest</h2><p>Raw output paths for the latest capture</p></div><span class="muted-icon" data-icon="files"></span></div>
+          <div id="preview"></div></section>
+      </div>
+    </section>
+    <section id="plan" class="view" hidden></section>
+    <section id="runs" class="view" hidden></section>
+  </main>
+  <footer><span class="footer-mark"></span>WiMap Acquire<span class="footer-right" id="connection">Connecting…</span></footer>
+  <dialog id="manifest"><div class="card-head"><div><h2>Raw artifact manifest</h2><p id="manifest-caption"></p></div><button class="icon-button" id="close-dialog" aria-label="Close manifest">×</button></div>
+    <pre id="manifest-json"></pre><div class="dialog-actions"><button id="download-manifest">Download JSON</button></div></dialog>
+</body>
+</html>
