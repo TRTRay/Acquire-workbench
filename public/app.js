@@ -2,6 +2,25 @@ import { api, download, duration, esc, icon, sample, time } from './ui.js';
 import { mountEditor } from './editor.js';
 import { mountTopology } from './topology.js';
 
+const initial = await api('state').catch(() => null);
+if (initial?.selected_profile) {
+  const { mountConsole } = await import('./console.js');
+  mountConsole(initial);
+} else {
+// A legacy plan can also be active on a profile-capable controller.
+api('profiles').then(profiles => {
+  const picker = document.createElement('select');
+  picker.setAttribute('aria-label','Switch to capture profile');
+  picker.add(new Option('Switch to profile…',''));
+  for (const p of profiles) picker.add(new Option(p.profile_id,p.profile_id));
+  picker.onchange = async () => {
+    try {
+      if (picker.value) await api('profiles/' + encodeURIComponent(picker.value) + '/select',{method:'POST'});
+      location.reload();
+    } catch (error) { notify(error.message); }
+  };
+  document.querySelector('.mode').before(picker);
+}).catch(() => {});
 const $ = selector => document.querySelector(selector);
 document.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML = icon(el.dataset.icon); });
 const draw = mountTopology($('#topology'));
@@ -108,6 +127,7 @@ function route() {
   if (page === 'runs') runsView();
 }
 function accept(next, id) {
+  if (next.selected_profile) { location.reload(); return; }
   if (id < acceptedId) return;
   acceptedId = id;
   connected = true;
@@ -164,3 +184,4 @@ poll();
 setInterval(() => {
   if (state?.active && page === 'console') { $('#elapsed').textContent = elapsed(); draw(state); }
 }, 250);
+}

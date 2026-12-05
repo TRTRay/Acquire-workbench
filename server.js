@@ -1,13 +1,14 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { Workbench } from './src/workbench.js';
 import { InputError, validatePlan } from './src/plan.js';
 
 const assets = new Map(Object.entries({
   '/': 'text/html', '/styles.css': 'text/css', '/app.js': 'text/javascript', '/ui.js': 'text/javascript',
-  '/topology.js': 'text/javascript', '/editor.js': 'text/javascript', '/favicon.svg': 'image/svg+xml'
+  '/topology.js': 'text/javascript', '/editor.js': 'text/javascript', '/favicon.svg': 'image/svg+xml',
+  '/console.js': 'text/javascript', '/configs.js': 'text/javascript'
 }));
 
 async function readJson(request) {
@@ -42,10 +43,19 @@ export function createWorkbenchServer(workbench = new Workbench()) {
       response.end(type === 'application/json' ? JSON.stringify(data) : data);
     };
     try {
-      const path = new URL(request.url, 'http://localhost').pathname;
+      const url = new URL(request.url, 'http://localhost'), path = url.pathname;
+      const parts = path.split('/').slice(1);
       if (request.method === 'GET') {
         if (path === '/healthz') return send(200, { ok: true, port: request.socket.localPort, pid: process.pid });
         if (path === '/api/state') return send(200, workbench.snapshot());
+        if (path === '/api/fleet') return send(200, workbench.controls().fleet);
+        if (path === '/api/profiles') return send(200, [...workbench.controls().profiles.values()]);
+        if (parts[0] === 'api' && parts[1] === 'devices' && parts.length === 4 && parts[3] === 'logs') {
+          const node = workbench.controls().node(parts[2]);
+          const lines = Number(url.searchParams.get('lines') ?? 200);
+          if (!Number.isInteger(lines) || lines < 0 || lines > 1000) throw new InputError('Invalid log limit');
+          return send(200, node.adapter.logs ? await node.adapter.logs(lines) : {lines:[]});
+        }
         if (path.startsWith('/api/runs/')) {
           const run = workbench.runs.find(entry => entry.id === path.slice(10));
           if (!run) throw new InputError('Run not found.', 404);
@@ -57,18 +67,44 @@ export function createWorkbenchServer(workbench = new Workbench()) {
         }
       } else {
         checkOrigin(request.headers);
-        if (request.method === 'POST' && path === '/api/validate') {
+        const method = request.method;
+        if (method === 'PUT' && path === '/api/fleet') {
+          workbench.controls().putFleet(await readJson(request));
+        } else if (method === 'POST' && path === '/api/profiles') {
+          workbench.controls().putProfile(await readJson(request));
+        } else if (parts[0] === 'api' && parts[1] === 'profiles' && parts.length === 3 && method === 'PUT') {
+          workbench.controls().putProfile(await readJson(request),parts[2]);
+        } else if (parts[0] === 'api' && parts[1] === 'profiles' && parts.length === 3 && method === 'DELETE') {
+          workbench.controls().removeProfile(parts[2]);
+        } else if (parts[0] === 'api' && parts[1] === 'profiles' && parts.length === 4 && parts[3] === 'select' && method === 'POST') {
+          workbench.controls().select(parts[2]);
+        } else if (method === 'POST' && path === '/api/capture-mode') {
+          workbench.controls().setMode((await readJson(request))?.mode);
+        } else if (method === 'POST' && path === '/api/devices/reset-recommended') {
+          await workbench.resetRecommended();
+        } else if (method === 'POST' && path === '/api/devices/reset-all-rx') {
+          await workbench.controls().reset(workbench.plan.wifi.rx_nodes);
+        } else if (parts[0] === 'api' && parts[1] === 'devices' && parts.length === 4 && parts[3] === 'reset-nic' && method === 'POST') {
+          await workbench.resetNic(parts[2]);
+        } else if (parts[0] === 'api' && parts[1] === 'runs' && parts.length === 4 && parts[3] === 'tag' && method === 'PATCH') {
+          return send(200, workbench.tagRun(parts[2],await readJson(request)));
+        } else if (path === '/api/prompt/dismiss' && method === 'POST') {
+          workbench.dismissPrompt();
+        } else if (path === '/api/orphans/clear' && method === 'POST') {
+          await workbench.clearOrphans();
+        } else if (method === 'POST' && path === '/api/validate') {
           return send(200, validatePlan(await readJson(request)));
-        }
-        if (request.method === 'PUT' && path === '/api/plan') {
+        } else if (method === 'PUT' && path === '/api/plan') {
           const body = await readJson(request);
           workbench.applyPlan(body?.plan, body?.revision);
-          return send(200, workbench.snapshot());
+        } else if (method === 'POST' && path.startsWith('/api/commands/')) {
+          const hasBody = Number(request.headers['content-length']) > 0 || request.headers['transfer-encoding'];
+          const args = hasBody ? await readJson(request) : {};
+          await workbench.command(path.slice('/api/commands/'.length),args);
+        } else {
+          throw new InputError('Not found.', 404);
         }
-        if (request.method === 'POST' && path.startsWith('/api/commands/')) {
-          await workbench.command(path.slice('/api/commands/'.length));
-          return send(200, workbench.snapshot());
-        }
+        return send(200, workbench.snapshot());
       }
       throw new InputError('Not found.', 404);
     } catch (error) {
@@ -86,7 +122,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     throw new Error('PORT or --port must be an integer between 0 and 65535.');
   }
   const host = process.env.HOST || '127.0.0.1';
-  const server = createWorkbenchServer();
+  const local = path => fileURLToPath(new URL(path,import.meta.url));
+  const workbench = new Workbench({ configDir: local('./configs/'), captureDir: local('./captures/'),
+    storePath: local('./state/workbench-state.json') });
+  workbench.detectOrphans().catch(e=>console.error(e.message));
+  const server = createWorkbenchServer(workbench);
   server.on('error', error => { console.error(error.message); process.exitCode = 1; });
   server.listen(port, host, () => {
     console.log('WiMap Acquire is running at http://' + (host.includes(':') ? '[' + host + ']' : host) + ':' + server.address().port);

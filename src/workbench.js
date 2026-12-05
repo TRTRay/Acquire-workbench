@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { defaultPlan, devicesFor, InputError, validatePlan } from './plan.js';
 import { MockAdapter } from './adapters.js';
+import { Acquisition } from './acquisition.js';
 
 const conflict = message => new InputError(message, 409);
 
 export class Workbench {
-  constructor({ plan = defaultPlan(), mode = 'mock', makeAdapter = device => new MockAdapter(device),
-    clock = () => new Date() } = {}) {
+  constructor(options = {}) {
+    const { plan = defaultPlan(), mode = 'mock', makeAdapter = device => new MockAdapter(device),
+      clock = () => new Date() } = options;
+    this.options = options;
     this.makeAdapter = makeAdapter;
     this.mode = mode;
     this.clock = clock;
@@ -17,7 +20,16 @@ export class Workbench {
     this.active = null;
     this.install(validatePlan(plan));
     this.log('system', 'Device registry initialized in ' + this.mode + ' mode.');
+    if (options.configDir || options.fleet || options.profile || options.profiles || options.storePath || options.store) this.controls();
   }
+
+  controls() { return this.acquisition ??= new Acquisition(this,this.options); }
+  detectOrphans() { return this.controls().detectOrphans(); }
+  clearOrphans() { return this.controls().clearOrphans(); }
+  tagRun(id, tag) { return this.controls().tag(id,tag); }
+  resetNic(id) { return this.controls().reset([id]); }
+  resetRecommended() { return this.controls().reset(this.controls().prompt?.nodes ?? []); }
+  dismissPrompt() { this.controls().dismiss(); }
 
   install(plan) {
     const nodes = devicesFor(plan).map(device => ({
@@ -40,13 +52,19 @@ export class Workbench {
   }
 
   applyPlan(plan, revision) {
-    this.expect('idle', 'configured', 'ready');
+    this.expect('idle', 'synced', 'configured', 'ready');
     if (revision !== this.revision) throw conflict('The plan has changed. Reopen the editor to load the latest version.');
-    this.install(validatePlan(plan));
+    const valid = validatePlan(plan);
+    if (this.acquisition?.selected) {
+      this.acquisition.selected = null;
+      this.mode = 'mock';
+    }
+    this.install(valid);
     this.log('plan', 'Experiment plan applied. Push parameters to the registered devices.');
   }
 
   nextIndex() {
+    if (this.acquisition?.selected) return this.acquisition.next();
     const [first, last] = this.plan.index_range;
     const used = new Set(this.runs.filter(run => run.metadata.experiment_batch === this.plan.experiment_batch &&
       run.metadata.task === this.plan.task).map(run => run.sample_index));
@@ -133,7 +151,15 @@ export class Workbench {
     this.phase = run.aborted ? 'configured' : 'ready';
   }
 
-  async command(action) {
+  async command(action, options = {}) {
+    const c = this.acquisition;
+    if (c?.selected) {
+      if (['deploy','configure','setup','preflight'].includes(action)) return c.prepare(action);
+      if (action === 'start') return c.start();
+      if (action === 'stop' && this.phase === 'stop-failed') return c.finish(this.active,options?.ssh_fallback === true);
+      if (action === 'abort' || action === 'stop') return c.abort();
+      throw new InputError('Unknown acquisition command.',404);
+    }
     if (['configure', 'preflight'].includes(action)) return this.prepare(action);
     if (action === 'start') return this.start();
     if (action === 'stop') {
@@ -144,6 +170,7 @@ export class Workbench {
   }
 
   snapshot() {
+    if (this.acquisition?.selected) return this.acquisition.snapshot();
     return { mode: this.mode, revision: this.revision, phase: this.phase, plan: this.plan,
       devices: this.nodes.map(({ device, status, detail }) => ({ ...device, status, detail })),
       active: this.active ? this.trigger() : null, next_index: this.nextIndex(),

@@ -61,8 +61,8 @@ export function mountTopology(canvas) {
       locations.filter(d => d.role === 'rx').forEach(d =>
         line([[px, py], [x(d.position[0]), y(d.position[1])]], '#74c3af', [5, 5]));
     }
-    function marker(px, py, role, name) {
-      const color = colors[role];
+    function marker(px, py, role, name, override) {
+      const color = override || colors[role];
       ctx.fillStyle = '#173437'; ctx.fillRect(px - 10, py - 10, 20, 20);
       ctx.lineWidth = 1.5; ctx.strokeStyle = color;
       if (role === 'tx') { circle(px, py, 11, color); circle(px, py, 4, color, true); }
@@ -89,7 +89,8 @@ export function mountTopology(canvas) {
       const t = distance / lengths[i];
       marker(x(route[i][0] + (route[i+1][0]-route[i][0])*t), y(route[i][1] + (route[i+1][1]-route[i][1])*t), 'robot', 'ROBOT');
     }
-    for (const d of locations) marker(x(d.position[0]), y(d.position[1]), d.role, d.node.toUpperCase());
+    for (const d of locations) marker(x(d.position[0]), y(d.position[1]), d.role, d.node.toUpperCase(),
+      d.live?.stalled || d.status === 'error' ? '#ff8b78' : d.online === false ? '#a2ada9' : undefined);
   }
   new ResizeObserver(draw).observe(canvas);
   const zoomOut = document.querySelector('#zoom-out'), zoomIn = document.querySelector('#zoom-in');

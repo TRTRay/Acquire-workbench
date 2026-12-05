@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "defaults": {
+    "ssh_port": 22,
+    "agent_port": 8765,
+    "username_rule": "wifi-last-octet-div10",
+    "password": "123456",
+    "agent_remote_dir": "/home/{username}/wimap-agent",
+    "capture_remote_dir": "/home/{username}/wimap-captures",
+    "paths": {
+      "log_to_file_sync": "/home/{username}/wifi5300-supplementary-sync-v1.0/netlink/log_to_file_sync",
+      "log_to_file_sync_fallback": "/home/{username}/wimap-agent/bin/log_to_file_sync",
+      "random_packets": "/home/{username}/linux-80211n-csitool-supplementary-master/injection/random_packets"
+    }
+  },
+  "devices": [
+    {
+      "id": "wifi-8",
+      "label": "小电脑 8",
+      "ip": "192.168.0.80",
+      "capabilities": [
+        "wifi5300_tx",
+        "wifi5300_rx"
+      ],
+      "position": [
+        8.5,
+        9.96,
+        0.8
+      ]
+    },
+    {
+      "id": "wifi-13",
+      "label": "小电脑 13",
+      "ip": "192.168.0.130",
+      "capabilities": [
+        "wifi5300_tx",
+        "wifi5300_rx"
+      ],
+      "position": [
+        5.3,
+        11.56,
+        0.8
+      ]
+    },
+    {
+      "id": "wifi-14",
+      "label": "小电脑 14",
+      "ip": "192.168.0.140",
+      "capabilities": [
+        "wifi5300_tx",
+        "wifi5300_rx"
+      ],
+      "position": [
+        5.3,
+        8.36,
+        0.8
+      ]
+    }
+  ]
+}

@@ -13,15 +13,17 @@ import re
 import signal
 import socket
 import socketserver
+import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 from urllib.parse import urlsplit, parse_qs
 
 
-AGENT_VERSION = '1.0.0'
+AGENT_VERSION = '1.1.0'
 HOME = os.path.expanduser('~')
 AGENT_DIR = os.path.join(HOME, 'wimap-agent')
 BINARIES = {
@@ -78,16 +80,49 @@ def nic_config(role, values):
     return {'channel': channel, 'width': width, 'tx_rate_hex': hex(int(rate, 16)) if role == 'tx' else None}
 
 
+def askpass_retry(code, output):
+    helper = os.environ.get('SUDO_ASKPASS')
+    if code != 1 or not helper or not re.search(r'^sudo: (?:a password is required|no tty present and no askpass program specified)', output, re.M):
+        return False
+    try:
+        info = os.lstat(helper)
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700
+
+
+def capture_child(argv):
+    # The supervisor shares the capture process group. Let the collector flush
+    # its sidecars on SIGINT and propagate the collector's actual exit status.
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda signum, frame: None)
+    proc = subprocess.Popen(['sudo', '-n'] + argv, stderr=subprocess.PIPE, env=dict(os.environ, LC_ALL='C'))
+    message = ''
+    with proc.stderr as errors:
+        for line in errors:
+            message = line.decode('utf-8', 'replace')
+            sys.stderr.write(message)
+            sys.stderr.flush()
+    code = proc.wait()
+    if askpass_retry(code, message):
+        return subprocess.call(['sudo', '-A'] + argv)
+    return code
+
+
 def command(args, timeout=10, data=None):
     # The privileged timeout can also terminate root-owned children.
-    bounded = ['sudo', '-n', 'timeout', '-k', '0.5', '%.3f' % timeout] + args
-    proc = subprocess.Popen(bounded, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    try:
-        output = proc.communicate(data, timeout=timeout + 1)[0].decode('utf-8', 'replace').strip()
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
-        raise Fault('%s timed out' % ' '.join(args), 503)
+    bounded = ['timeout', '-k', '0.5', '%.3f' % timeout] + args
+    for flag in ('-n', '-A'):
+        proc = subprocess.Popen(['sudo', flag] + bounded, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, env=dict(os.environ, LC_ALL='C'))
+        try:
+            output = proc.communicate(data, timeout=timeout + 1)[0].decode('utf-8', 'replace').strip()
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise Fault('%s timed out' % ' '.join(args), 503)
+        if flag != '-n' or not askpass_retry(proc.returncode, output):
+            break
     if proc.returncode == 124:
         raise Fault('%s timed out' % ' '.join(args), 503)
     if proc.returncode:
@@ -203,6 +238,7 @@ class Run:
     def __init__(self, run_id, role, path, proc):
         self.id, self.role, self.path, self.proc = run_id, role, path, proc
         self.started_at = now()
+        self.stopped_at = None
         self.ready = threading.Event()
         self.lock = threading.Lock()
         self.ready_line = None
@@ -230,7 +266,7 @@ class Run:
     def snapshot(self):
         code = self.proc.poll()
         return {'run_id': self.id, 'pid': self.proc.pid, 'alive': code is None,
-                'started_at': self.started_at, 'exit_code': code,
+                'started_at': self.started_at, 'stopped_at': self.stopped_at, 'exit_code': code,
                 'bytes_written': os.path.getsize(self.path) if self.path and os.path.isfile(self.path) else 0}
 
 
@@ -239,6 +275,8 @@ class Agent:
         self.capture = os.path.realpath(args.capture_dir)
         self.tmp = os.path.realpath(args.tmp_dir)
         self.paths = {'rx': args.rx_bin, 'tx': args.tx_bin}
+        if not os.path.isfile(args.rx_bin) or not os.access(args.rx_bin, os.X_OK):
+            self.paths['rx'] = os.path.join(AGENT_DIR, 'bin', 'log_to_file_sync')
         os.makedirs(self.tmp, mode=0o700, exist_ok=True)
         self.started = time.monotonic()
         self.sha = digest(__file__)
@@ -295,6 +333,7 @@ class Agent:
             self.phase, self.role, self.nic, self.expected = 'configuring', None, None, None
             try:
                 clear_orphans()
+                self.orphans = []
                 steps.append('clear stale capture processes')
                 step(['rfkill', 'unblock', 'all'])
                 step(['modprobe', '-r', 'iwlwifi', 'mac80211', 'cfg80211'])
@@ -364,6 +403,7 @@ class Agent:
                         run.ready.set()
         finally:
             run.proc.wait()
+            run.stopped_at = now()
             run.ready.set()
 
     def start(self, body):
@@ -395,8 +435,9 @@ class Agent:
                 if count * delay >= 2 ** 31:
                     raise Fault('TX timing exceeds 32-bit arithmetic')
                 argv = list(map(str, [count, length, mode, delay]))
-            proc = subprocess.Popen(['sudo', '-n', self.paths[role]] + argv, stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=os.setsid)
+            proc = subprocess.Popen([sys.executable, __file__, '--capture-child', self.paths[role]] + argv,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, start_new_session=True)
             run = Run(run_id, role, path, proc)
             with self.state_lock:
                 self.active = self.runs[run_id] = run
@@ -423,7 +464,10 @@ class Agent:
                 with run.lock:
                     run.terminate(True)
                     self.remove_state(run)
-                    self.phase = 'idle'
+                    with self.state_lock:
+                        if self.active == run:
+                            self.active = None
+                            self.phase = 'idle'
                 raise
 
     def run_for(self, run_id):
@@ -526,7 +570,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.command == 'GET':
             if url.path == '/health':
                 return {'ok': True, 'agent_version': AGENT_VERSION, 'script_sha256': a.sha,
-                        'utc_ms': now(), 'hostname': socket.gethostname(), 'uptime_s': time.monotonic() - a.started}
+                        'utc_ms': now(), 'hostname': socket.gethostname(), 'paths': a.paths,
+                        'capture_dir': a.capture, 'askpass_path': os.environ.get('SUDO_ASKPASS'),
+                        'uptime_s': time.monotonic() - a.started}
             if url.path == '/status':
                 return a.status()
             if url.path == '/logs':
@@ -622,4 +668,6 @@ def main():
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['--capture-child']:
+        sys.exit(capture_child(sys.argv[2:]))
     main()

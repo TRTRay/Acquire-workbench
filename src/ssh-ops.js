@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import ssh2 from 'ssh2';
 
 const agentFile = fileURLToPath(new URL('../agent/wimap_agent.py', import.meta.url));
+const loggerFile = new URL('../agent/bin/log_to_file_sync', import.meta.url);
+export const loggerSha256 = 'a4fe6d0b8b6da66d819a792863ff76ba1dff8e7f94971f10c0f9a5c2eea44c4c';
 
 export function resolveCredentials(device, defaults = {}) {
   if (!isIPv4(device.ip)) throw new Error('Expected an IPv4 address');
@@ -21,13 +23,13 @@ export function resolveCredentials(device, defaults = {}) {
   }
   if (typeof username !== 'string' || !/^[a-zA-Z_][a-zA-Z0-9_.-]*$/.test(username)) throw new Error('Invalid SSH username');
   const password = device.password ?? defaults.password ?? '123456';
-  if (typeof password !== 'string' || !password.length) throw new Error('Invalid SSH password');
+  if (typeof password !== 'string' || !password.length || /[\0\r\n]/.test(password)) throw new Error('Invalid SSH password');
   return { username, password };
 }
 
 const quote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
 
-function settings(target, defaults) {
+export function resolveSettings(target, defaults) {
   const { username, password } = resolveCredentials(target, defaults);
   const merged = { ...defaults, ...target };
   const path = value => {
@@ -44,12 +46,24 @@ function settings(target, defaults) {
   for (const n of [port, sshPort]) {
     if (!Number.isInteger(n) || n < 1 || n > 65535) throw new Error('Invalid port');
   }
-  const args = ['--host', '0.0.0.0', '--port', port, '--pid-file', dir + '/agent.pid',
-    '--tmp-dir', dir + '/tmp', '--capture-dir', path(merged.capture_remote_dir ?? '/home/{username}/wimap-captures')];
-  if (bins.log_to_file_sync) args.push('--rx-bin', path(bins.log_to_file_sync));
-  if (bins.random_packets) args.push('--tx-bin', path(bins.random_packets));
-  return { dir, args, url: 'http://' + target.ip + ':' + port,
+  const captureDir = path(merged.capture_remote_dir ?? '/home/{username}/wimap-captures');
+  const paths = {
+    log_to_file_sync: path(bins.log_to_file_sync ?? '/home/{username}/wifi5300-supplementary-sync-v1.0/netlink/log_to_file_sync'),
+    random_packets: path(bins.random_packets ?? '/home/{username}/linux-80211n-csitool-supplementary-master/injection/random_packets'),
+    log_to_file_sync_fallback: dir + '/bin/log_to_file_sync'
+  };
+  return { dir, captureDir, paths, port, url: 'http://' + target.ip + ':' + port,
     ssh: { host: target.ip, port: sshPort, username, password, readyTimeout: 35000, authHandler: ['password'] } };
+}
+
+export function askpassFile(password) {
+  return { bytes: Buffer.from("#!/bin/sh\nprintf '%s\\n' " + quote(password) + "\n"), mode: 0o700 };
+}
+
+export async function ensureReceiver(cfg, executable, install) {
+  if (await executable(cfg.paths.log_to_file_sync)) return cfg.paths.log_to_file_sync;
+  await install(cfg.paths.log_to_file_sync_fallback);
+  return cfg.paths.log_to_file_sync_fallback;
 }
 
 async function health(url) {
@@ -112,11 +126,12 @@ with open(pidfile) as f:
     sys.exit('Agent did not stop')`;
 
 async function deploy(target, localAgentPath, options, emergency) {
-  const cfg = settings(target, options.defaults);
+  const cfg = resolveSettings(target, options.defaults);
   const bytes = await readFile(localAgentPath);
   const sha = createHash('sha256').update(bytes).digest('hex');
   const current = await health(cfg.url);
-  if (!emergency && current?.ok && current.script_sha256 === sha) return { ...current, deployed: false };
+  // Phase 1 agents expose the script digest as their complete deployment identity.
+  if (!emergency && current?.ok && current.script_sha256 === sha && !current.paths) return { ...current, deployed: false };
   const client = new ssh2.Client();
   const script = cfg.dir + '/wimap_agent.py';
   const staged = cfg.dir + '/.upload-' + randomUUID() + '.py';
@@ -124,7 +139,30 @@ async function deploy(target, localAgentPath, options, emergency) {
     await new Promise((resolve, reject) => client.once('ready', resolve).on('error', reject).connect(cfg.ssh));
     const timer = setTimeout(() => client.destroy(), 60000);
     try {
-      await execRemote(client, 'umask 077 && mkdir -p -- ' + quote(cfg.dir + '/tmp'));
+      const remote = command => execRemote(client, command);
+      await remote('umask 077 && mkdir -p -- ' + [cfg.dir + '/tmp', cfg.dir + '/bin'].map(quote).join(' '));
+      const executable = async path => (await remote('if test -f ' + quote(path) + ' && test -x ' + quote(path) +
+        '; then echo yes; fi')).trim() === 'yes';
+      async function install(path, content, mode, expected) {
+        const temp = cfg.dir + '/.upload-' + randomUUID();
+        await upload(client, temp, content);
+        try {
+          const digest = (await remote('sha256sum -- ' + quote(temp))).split(/\s+/)[0];
+          if (digest !== expected) throw new Error('Staged upload failed SHA-256 verification');
+          await remote('umask 077 && chmod ' + mode.toString(8) + ' -- ' + quote(temp) + ' && mv -fT -- ' + quote(temp) + ' ' + quote(path));
+        } finally { await remote('rm -f -- ' + quote(temp)); }
+      }
+      const rx = await ensureReceiver(cfg, executable, async path => {
+        if (await executable(path) && (await remote('sha256sum -- ' + quote(path))).split(/\s+/)[0] === loggerSha256) return;
+        await install(path, await readFile(loggerFile), 0o755, loggerSha256);
+      });
+      const helper = askpassFile(cfg.ssh.password), helperPath = cfg.dir + '/.askpass.sh';
+      await install(helperPath, helper.bytes, helper.mode, createHash('sha256').update(helper.bytes).digest('hex'));
+      const args = ['--host', '0.0.0.0', '--port', cfg.port, '--pid-file', cfg.dir + '/agent.pid',
+        '--tmp-dir', cfg.dir + '/tmp', '--capture-dir', cfg.captureDir, '--rx-bin', rx, '--tx-bin', cfg.paths.random_packets];
+      if (!emergency && current?.script_sha256 === sha && current.paths?.rx === rx &&
+          current.paths.tx === cfg.paths.random_packets && current.capture_dir === cfg.captureDir &&
+          current.askpass_path === helperPath) return { ...current, deployed: false };
       await upload(client, staged, bytes);
       // Compile in memory before replacing a working deployment.
       await execRemote(client, 'python3 -c ' + quote('import sys; compile(open(sys.argv[1], "rb").read(), sys.argv[1], "exec")') + ' ' + quote(staged));
@@ -132,9 +170,9 @@ async function deploy(target, localAgentPath, options, emergency) {
         [script, cfg.dir + '/agent.pid', emergency ? 'yes' : 'no'].map(quote).join(' '));
       await execRemote(client, 'mv -fT -- ' + quote(staged) + ' ' + quote(script));
       if (emergency) {
-        await execRemote(client, 'python3 -c ' + quote('import runpy,sys; runpy.run_path(sys.argv[1])["clear_orphans"]()') + ' ' + quote(script));
+        await execRemote(client, 'SUDO_ASKPASS=' + quote(helperPath) + ' python3 -c ' + quote('import runpy,sys; runpy.run_path(sys.argv[1])["clear_orphans"]()') + ' ' + quote(script));
       }
-      await execRemote(client, 'nohup python3 ' + [script, ...cfg.args].map(quote).join(' ') +
+      await execRemote(client, 'export SUDO_ASKPASS=' + quote(helperPath) + '; nohup python3 ' + [script, ...args].map(quote).join(' ') +
         ' </dev/null >>' + quote(cfg.dir + '/agent.log') + ' 2>&1 &');
     } finally { clearTimeout(timer); }
   } finally { client.end(); }
@@ -153,4 +191,15 @@ export function deployAndStartAgent(target, localAgentPath = agentFile, options 
 
 export function emergencyCleanupRemote(target, options = {}) {
   return deploy(target, options.localAgentPath ?? agentFile, options, true);
+}
+
+export function deployFleet(devices, defaults = {}, options = {}) {
+  return Promise.all(devices.map(async device => {
+    try {
+      const health = await deployAndStartAgent(device, options.localAgentPath, { ...options, defaults });
+      return { ...health, device_id: device.id, ok: true };
+    } catch (error) {
+      return { device_id: device.id, ok: false, error: error.message };
+    }
+  }));
 }

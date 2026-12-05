@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "profile_id": "mock-demo",
+  "mode": "mock",
+  "experiment_batch": "demo",
+  "task": "tracking",
+  "scenario": "Indoor tracking lab",
+  "index_range": [
+    1,
+    60
+  ],
+  "modal": [
+    "wifi"
+  ],
+  "wifi": {
+    "channel": 64,
+    "bandwidth": "HT20",
+    "tx_rate_hex": "0x4101",
+    "sample_rate_hz": 1000,
+    "duration_s": 10,
+    "packet_length": 100,
+    "inject_mode": 1,
+    "pre_roll_ms": 200,
+    "post_roll_ms": 300,
+    "tx_node": "wifi-8",
+    "rx_nodes": [
+      "wifi-13",
+      "wifi-14"
+    ]
+  },
+  "analysis": {
+    "stall_zero_seconds": 2.5,
+    "min_packet_yield_ratio": 0.95,
+    "max_rx_imbalance_ratio": 0.35
+  }
+}

@@ -90,6 +90,7 @@ export class HttpAgentAdapter extends DeviceAdapter {
   }
 
   async start(run) {
+    run.signal?.throwIfAborted();
     const id = idOf(run), role = run.role ?? this.config?.role ?? this.device.role;
     if (this.runs.has(id)) throw new Error('Run already started');
     const wifi = this.plan?.wifi ?? {};
@@ -105,7 +106,14 @@ export class HttpAgentAdapter extends DeviceAdapter {
     if (role === 'rx') {
       try {
         if (!result.ready) throw new Error('RX agent did not confirm READY');
-        if (localPath) await deadline(this.openStreamSink(id, localPath).ready, this.timeout, 'Stream open timed out');
+        run.signal?.throwIfAborted();
+        if (localPath) {
+          const sink = this.openStreamSink(id, localPath);
+          const cancel = () => sink.cancel();
+          run.signal?.addEventListener('abort', cancel, { once: true });
+          try { await deadline(sink.ready, this.timeout, 'Stream open timed out'); }
+          finally { run.signal?.removeEventListener('abort', cancel); }
+        }
       } catch (error) {
         await this.abort(id);
         throw error;
@@ -117,17 +125,22 @@ export class HttpAgentAdapter extends DeviceAdapter {
   async stop(run) {
     const id = idOf(run), state = this.runs.get(id);
     if (state?.artifact) return state.artifact;
-    const result = await this.request('/stop', { run_id: id });
+    const result = await this.request('/stop', { run_id: id }).catch(error => {
+      if (state?.role === 'tx' && Number.isInteger(error.result?.exit_code)) return error.result;
+      throw error;
+    });
     let artifact = { ...result, device_id: this.device.id, simulated: false };
     if (result.dat_path) {
       if (!state?.sink) throw new Error('RX stop requires a local stream destination');
       const stats = await deadline(state.sink.done, this.timeout, 'Timed out draining DAT stream');
-      if (stats.dat_sha256 !== result.dat_sha256 || stats.bytes_received !== result.dat_size) {
+      const stopHash = stats.dat_sha256 === result.dat_sha256 && stats.bytes_received === result.dat_size;
+      if (!stopHash && !run.analyzeIntegrity) {
         throw new Error('DAT SHA-256 or size mismatch on stop');
       }
       if (!result.sidecars_ready) throw new Error('Remote sidecars are missing');
       const sides = await this.fetchSidecars(id);
-      if (sides.dat_sha256 !== stats.dat_sha256 || sides.dat_size !== stats.bytes_received) {
+      const sideHash = sides.dat_sha256 === stats.dat_sha256 && sides.dat_size === stats.bytes_received;
+      if (!sideHash && !run.analyzeIntegrity) {
         throw new Error('DAT SHA-256 or size mismatch in sidecars');
       }
       const path = state.sink.localPath;
@@ -136,7 +149,7 @@ export class HttpAgentAdapter extends DeviceAdapter {
       JSON.parse(meta); // Preserve the original text, including nanosecond integers.
       await writeFile(path + '.timestamps.csv', sides.timestamps_csv, 'utf8');
       await writeFile(path + '.meta.json', meta, 'utf8');
-      artifact = { ...artifact, ...stats, path, sha256_ok: true };
+      artifact = { ...artifact, ...stats, path, remote_sha256: result.dat_sha256, sha256_ok: stopHash && sideHash };
     }
     await this.cleanup(id);
     if (state) state.artifact = artifact;
