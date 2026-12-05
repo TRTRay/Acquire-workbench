@@ -196,7 +196,8 @@ async function fakeFleet(t) {
     n.port=Number(new URL(url).port);
   }
   const f={...fleet,devices:lab.nodes.map(n=>({...fleet.devices[0],id:n.id,ip:'127.0.0.1',username:'test',agent_port:n.port}))};
-  const p={...profile,index_range:[1,4],wifi:{...profile.wifi,tx_node:'tx',rx_nodes:['rx1','rx2','rx3'],duration_s:2.45,
+  const p={...profile,index_range:[1,4],wifi:{...profile.wifi,tx_node:'tx',rx_nodes:['rx1','rx2','rx3'],
+    rx_aliases:{rx1:'rx1',rx2:'rx2',rx3:'rx3'},duration_s:2.45,
     pre_roll_ms:30,post_roll_ms:30},analysis:{...profile.analysis,stall_zero_seconds:1}};
   const dir=temp(t);const opts={fleet:f,profile:p,storePath:join(dir,'state.json'),captureDir:join(dir,'captures'),pollMs:50};
   return {b:new Workbench(opts),opts,lab};

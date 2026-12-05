@@ -29,6 +29,8 @@
 - [x] `[Coordinator]` 完善 v1.1 文档：[requirements.md](./requirements.md)、[design.md](./design.md)、[decisions.md](./decisions.md)、[checklist.md](./checklist.md)
 - [x] `[Codex]` 完成 Phase 2 实现（WP-2.0 ~ WP-2.5）、L1 36/36 测试与三机（TX=`wifi-8`，RX=`wifi-13` / `wifi-14`）真实空口非空 CSI 联调
 - [x] `[Coordinator]` 验收 Phase 2 代码与实机证据，更新进度清单并推送至 `origin/main`
+- [x] `[Codex]` 完成三机空口丢包基准测试（13 组 / 26 份 `.dat`，对比 `CH 64` / `CH 149` / `CH 36` 与 320 份历史数据；确认 `CH 149` 收包率 `98.23%–99.74%`、内核与传输零丢包、`min_packet_yield_ratio = 0.95` 有效）
+- [x] `[Codex][Coordinator]` 完成全中文采集台 UI 升级、`BL55_B122` 场景拓扑渲染与 `SensingData` 配置互操作（43/43 测试及双视口浏览器校验通过）
 
 ---
 

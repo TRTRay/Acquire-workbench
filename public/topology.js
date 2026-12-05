@@ -15,11 +15,21 @@ export function mountTopology(canvas) {
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, width, height);
     const locations = view.devices.filter(d => d.position);
-    const xs = locations.map(d => d.position[0]), ys = locations.map(d => d.position[1]);
-    const bounds = values => values.length ? [Math.min(...values), Math.max(...values)] : [-1, 1];
-    const [left, right] = bounds(xs), [bottom, top] = bounds(ys);
+    const scene = view.scenario_data;
+    const walls = [
+      ...(scene?.vert_walls ?? []).map(([x,y1,y2]) => [[x,y1],[x,y2]]),
+      ...(scene?.hori_walls ?? []).map(([y,x1,x2]) => [[x1,y],[x2,y]])
+    ];
+    let left=Infinity, right=-Infinity, bottom=Infinity, top=-Infinity;
+    function include([px,py]) {
+      left=Math.min(left,px); right=Math.max(right,px); bottom=Math.min(bottom,py); top=Math.max(top,py);
+    }
+    locations.forEach(d => include(d.position));
+    walls.forEach(w => w.forEach(include));
+    for (const [x1,x2,y1,y2] of scene?.invalid_block ?? []) { include([x1,y1]); include([x2,y2]); }
+    if (left===Infinity) { include([-1,-1]); include([1,1]); }
     const cx = (left + right) / 2, cy = (bottom + top) / 2;
-    const scale = Math.min((width - 115) / Math.max(2, right - left), (height - 115) / Math.max(2, top - bottom)) * zoom;
+    const scale = Math.min((width - 68) / Math.max(2, right - left), (height - 86) / Math.max(2, top - bottom)) * zoom;
     if (!Number.isFinite(scale) || scale <= 0) return;
     const x = value => width / 2 + (value - cx) * scale;
     const y = value => height / 2 - (value - cy) * scale;
@@ -54,6 +64,11 @@ export function mountTopology(canvas) {
       }
     }
     ctx.fillStyle = '#9ab6b3'; ctx.fillText('X (m)', width - 38, height - 8);
+    ctx.fillText('Y (m)', 8, 15);
+    for (const [x1,x2,y1,y2] of scene?.invalid_block ?? []) {
+      ctx.fillStyle = 'rgba(185,208,203,.26)'; ctx.fillRect(x(x1),y(y2),x(x2)-x(x1),y(y1)-y(y2));
+    }
+    for (const wall of walls) line(wall.map(([px,py]) => [x(px),y(py)]),'#bfd0c9',[],2);
     const tx = locations.find(d => d.role === 'tx');
     if (tx) {
       const [px, py] = [x(tx.position[0]), y(tx.position[1])];
@@ -71,11 +86,12 @@ export function mountTopology(canvas) {
       ctx.font = 'bold 11px Consolas, monospace';
       const label = name.length > 18 ? name.slice(0, 16) + '…' : name;
       const w = ctx.measureText(label).width + 12;
-      const lx = px + 14 + w <= width ? px + 14 : px - 14 - w;
+      const preferLeft = role === 'rx' && px - w - 14 >= 0;
+      const lx = preferLeft || px + 14 + w > width ? px - 14 - w : px + 14;
       ctx.fillStyle = '#163235'; ctx.fillRect(lx, py - 10, w, 20);
       ctx.fillStyle = color; ctx.fillText(label, lx + 6, py + 4);
     }
-    if (view.devices.some(d => d.role === 'robot')) {
+    if (view.plan.modal?.includes('robot') && view.plan.robot) {
       const span = Math.max(2, right - left, top - bottom);
       const route = [[cx-span*.24, cy-span*.1], [cx-span*.08, cy-span*.1], [cx+span*.1, cy+span*.13], [cx+span*.24, cy+span*.13]];
       line(route.map(([px, py]) => [x(px), y(py)]), '#dda464', [3, 4], 1.5);
@@ -89,10 +105,12 @@ export function mountTopology(canvas) {
       const t = distance / lengths[i];
       marker(x(route[i][0] + (route[i+1][0]-route[i][0])*t), y(route[i][1] + (route[i+1][1]-route[i][1])*t), 'robot', 'ROBOT');
     }
-    for (const d of locations) marker(x(d.position[0]), y(d.position[1]), d.role, d.node.toUpperCase(),
+    for (const d of locations) marker(x(d.position[0]), y(d.position[1]), d.role, d.rx_alias ? d.rx_alias.toUpperCase()+' ('+d.id+')' : d.node.toUpperCase(),
       d.live?.stalled || d.status === 'error' ? '#ff8b78' : d.online === false ? '#a2ada9' : undefined);
   }
   new ResizeObserver(draw).observe(canvas);
+  canvas.closest('details')?.addEventListener('toggle',draw);
+  window.addEventListener('resize',draw);
   const zoomOut = document.querySelector('#zoom-out'), zoomIn = document.querySelector('#zoom-in');
   function setZoom(value) {
     zoom = Math.min(4, Math.max(.5, value)); zoomOut.disabled = zoom <= .5; zoomIn.disabled = zoom >= 4; draw();

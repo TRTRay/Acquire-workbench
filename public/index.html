@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>WiMap Acquire · Acquisition console</title>
+  <title>WiMap Acquire · 采集控制台</title>
   <link rel="icon" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css">
   <script type="module" src="/app.js"></script>
@@ -11,44 +11,44 @@
 <body>
   <header class="mast"><div class="mast-inner">
     <a class="brand" href="#console"><img src="/favicon.svg" width="36" height="36" alt="">WiMap <span>Acquire</span></a>
-    <nav aria-label="Workbench">
-      <a href="#console" data-page="console">Console</a>
-      <a href="#plan" data-page="plan">Experiment plan</a>
-      <a href="#runs" data-page="runs">Run history</a>
+    <nav aria-label="主导航">
+      <a href="#console" data-page="console">采集控制台</a>
+      <a href="#configs" data-page="plan">配置管理</a>
+      <a href="#runs" data-page="runs">采集历史</a>
     </nav>
-    <span class="mode"><i></i> Demo mode</span>
+    <span class="mode"><i></i> 演示模式</span>
   </div></header>
   <main>
     <div id="notice" role="status" hidden></div>
-    <section id="console" class="view">
-      <div class="page-title"><div><h1>Acquisition console</h1><p id="scenario">Connecting to the workbench…</p></div>
-        <div class="actions"><a class="button" href="#plan"><span data-icon="sliders"></span>Edit plan</a>
-          <button class="primary" id="trigger" disabled>Connecting</button></div></div>
+    <section id="console" class="view" hidden>
+      <div class="page-title"><div><h1>采集控制台</h1><p id="scenario">正在连接控制器…</p></div>
+        <div class="actions"><a class="button" href="#configs"><span data-icon="sliders"></span>编辑实验方案</a>
+          <button class="primary" id="trigger" disabled>连接中</button></div></div>
       <div class="metrics" id="metrics"></div>
       <div class="dashboard">
-        <section class="card map-card"><div class="card-head"><div><h2>Device topology</h2><p>XY projection of the experiment layout</p></div>
-          <span class="sheet-label"><span data-icon="layers"></span>Plan view</span></div>
-          <div class="map"><canvas id="topology" role="img" aria-label="Top-down layout of the active sensing devices"></canvas>
-            <div class="map-caption"><i></i> LOCAL COORDINATES</div>
-            <div class="zoom"><button id="zoom-out" aria-label="Zoom out">−</button><button id="zoom-in" aria-label="Zoom in">+</button><button id="fit" aria-label="Fit devices to view" title="Fit devices to view"><span data-icon="fit"></span></button></div>
+        <section class="card map-card"><div class="card-head"><div><h2>设备拓扑</h2><p>实验设备 XY 平面坐标</p></div>
+          <span class="sheet-label"><span data-icon="layers"></span>平面图</span></div>
+          <div class="map"><canvas id="topology" role="img" aria-label="采集设备 XY 平面图"></canvas>
+            <div class="map-caption"><i></i> 局部坐标 · m</div>
+            <div class="zoom"><button id="zoom-out" aria-label="缩小">−</button><button id="zoom-in" aria-label="放大">+</button><button id="fit" aria-label="自适应" title="自适应"><span data-icon="fit"></span></button></div>
           </div>
-          <div class="legend"><span><i class="tx"></i>Transmitter</span><span><i class="rx"></i>Receiver</span><span><i class="robot"></i>Simulated robot</span></div>
+          <div class="legend"><span><i class="tx"></i>发射机</span><span><i class="rx"></i>接收机</span><span><i class="robot"></i>模拟机器人</span></div>
         </section>
-        <section class="card device-card"><div class="card-head"><div><h2>Device registry</h2><p>Select a node to inspect its parameters</p></div><span class="counter" id="node-count">0</span></div>
+        <section class="card device-card"><div class="card-head"><div><h2>设备资产</h2><p>选择节点查看参数</p></div><span class="counter" id="node-count">0</span></div>
           <div id="devices"></div><div class="card-foot" id="ready-note"></div>
         </section>
-        <section class="card event-card"><div class="card-head"><div><h2>Event log</h2><p>Controller and device acknowledgements</p></div>
-          <label class="sr-only" for="event-filter">Filter events</label><select id="event-filter" class="compact"><option value="all">All events</option><option value="control">Controller</option><option value="device">Devices</option><option value="error">Errors</option></select></div>
+        <section class="card event-card"><div class="card-head"><div><h2>事件日志</h2><p>控制器与设备回执</p></div>
+          <label class="sr-only" for="event-filter">筛选事件</label><select id="event-filter" class="compact"><option value="all">全部事件</option><option value="control">控制器</option><option value="device">设备</option><option value="error">错误</option></select></div>
           <div id="events" class="events"></div></section>
-        <section class="card"><div class="card-head"><div><h2>Artifact manifest</h2><p>Raw output paths for the latest capture</p></div><span class="muted-icon" data-icon="files"></span></div>
+        <section class="card"><div class="card-head"><div><h2>采集文件清单</h2><p>最近一次采集的原始输出路径</p></div><span class="muted-icon" data-icon="files"></span></div>
           <div id="preview"></div></section>
       </div>
     </section>
     <section id="plan" class="view" hidden></section>
     <section id="runs" class="view" hidden></section>
   </main>
-  <footer><span class="footer-mark"></span>WiMap Acquire<span class="footer-right" id="connection">Connecting…</span></footer>
-  <dialog id="manifest"><div class="card-head"><div><h2>Raw artifact manifest</h2><p id="manifest-caption"></p></div><button class="icon-button" id="close-dialog" aria-label="Close manifest">×</button></div>
-    <pre id="manifest-json"></pre><div class="dialog-actions"><button id="download-manifest">Download JSON</button></div></dialog>
+  <footer><span class="footer-mark"></span>WiMap Acquire<span class="footer-right" id="connection">连接中…</span></footer>
+  <dialog id="manifest"><div class="card-head"><div><h2>采集文件 Manifest</h2><p id="manifest-caption"></p></div><button class="icon-button" id="close-dialog" aria-label="关闭">×</button></div>
+    <pre id="manifest-json"></pre><div class="dialog-actions"><button id="download-manifest">下载 JSON</button></div></dialog>
 </body>
 </html>

@@ -17,6 +17,7 @@
 - **SSH 握手耗时**：离线节点 `sshd` 单次握手约 10.2 s（受反向 DNS 影响），`ssh2` `readyTimeout` 设为 35 s 且多机部署并发执行。
 - **权限对齐**：`wifi-13`、`wifi-8` 通过 `/etc/sudoers` 配置免密 `sudo`；`wifi-14` 已通过 `visudo` 校验安装 `/etc/sudoers.d/wifi-14-nopasswd`（`0440`），三机 `sudo -n true` 均通过。
 - **二进制对齐**：`log_to_file_sync`（SHA-256 `a4fe6d0b8b6da66d819a792863ff76ba1dff8e7f94971f10c0f9a5c2eea44c4c`）在 `wifi-13`/`wifi-14` 位于 `~/wifi5300-supplementary-sync-v1.0/netlink/log_to_file_sync`，在缺失 `sync-v1.0` 包的 `wifi-8` 上已按方案 A 原子部署至 `~/wimap-agent/bin/log_to_file_sync`（`0755`，`ldd` 零缺失）；三机 `master/injection/random_packets` 均存在且可执行（`wifi-8` 为静态 ELF）。
+- **空口丢包基准（2026-12-05 实测）**：13 组三机实采（124,000 发包请求、26 份 `.dat`）内核/netlink 丢包为 0、双端 SHA-256 全部一致；1000 Hz HT20 `0x4101` 下 `CH 149`（5745 MHz）单机收包率 `98.23%–99.74%`（与历史 320 份 `.dat` 中位 `99.55%–99.59%` 一致），`CH 36` 为 `96.60%–98.71%`，`CH 64` 下 `wifi-14` 受限于信道相关损耗维持 `87.96%–90.70%`（85.3% 漏帧被 `wifi-13` 正常收到）。确认 `min_packet_yield_ratio = 0.95` 有效，当前摆放推荐优先选用 `CH 149`。
 
 ### 1.3 节点源码与驱动特性
 - **`setup_inject.sh` / `setup_monitor_csi.sh`**（`master` 与 `sync-v1.0` 对应文件 SHA-256 相同）：含无超时死循环且无后置校验；TX 输出的 `0x4101` 由 `tee` 回显 stdin 产生，真实状态须回读 `/sys/kernel/debug/iwlwifi/*/iwldvm/debug/monitor_tx_rate`（`0x4101` 对应 Antenna A | HT | MCS1 | 单流 | HT20 | Normal GI，未设置时为 `0x0`）。

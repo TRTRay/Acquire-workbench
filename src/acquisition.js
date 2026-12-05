@@ -6,7 +6,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { HttpAgentAdapter } from './agent-adapter.js';
 import { analyzeRun, stallThreshold, zeroIntervals } from './analyzer.js';
 import { loadFleet, resolveDevice, saveFleet, validateFleet } from './fleet.js';
-import { deleteProfile, listProfiles, saveProfile, selectProfile, timing, validateProfile } from './profile.js';
+import { batchTag, deleteProfile, listProfiles, rxAliasMap, sampleKey, saveProfile, selectProfile, timing, validateProfile } from './profile.js';
+import { loadScenario } from './scenario.js';
 import { AtomJsonStore } from './store.js';
 import { deployFleet, emergencyCleanupRemote } from './ssh-ops.js';
 import { InputError } from './plan.js';
@@ -22,7 +23,8 @@ const elapsed = (run, hz, count) => Math.min(count, Math.max(0, Math.floor((perf
 // Demo uses the same sequencing, queue and manifest path as a hardware profile.
 class DemoAgent {
   constructor(device) { this.device = device; }
-  async setup(c) { return { verified_nic: { ...c, iface: c.role === 'tx' ? 'mon0' : 'wlan0', width: c.bandwidth } }; }
+  async setup(c) { return { verified_nic: { ...c, iface: c.role === 'tx' ? 'mon0' : 'wlan0', width: c.bandwidth,
+    frequency_mhz: c.channel === 14 ? 2484 : c.channel <= 13 ? 2407 + 5*c.channel : 5000 + 5*c.channel } }; }
   async preflight() { return { ok: true }; }
   async start(r) { this.run = r; this.started = Date.now(); return { ok: true, ready: this.device.role === 'rx' }; }
   async status() {
@@ -31,13 +33,15 @@ class DemoAgent {
   }
   async logs() { return { lines: [] }; }
   async abort() { this.run = null; return { aborted: true }; }
-  async stop() {
+  async stop({ elapsed_ms } = {}) {
     const r = this.run; this.run = null;
     if (this.device.role === 'tx') return { exit_code: 0, simulated: true };
-    const buckets = Array.from({ length: Math.ceil(r.duration_s * 2) }, (_,i) => ({
-      t_ms: i*500, packets: Math.round(Math.min(r.count,(i+1)*r.hz/2)) - Math.round(Math.min(r.count,i*r.hz/2)), bytes: 0 }));
-    return { exit_code: 0, simulated: true, sha256_ok: true, bytes_received: r.count * 215, packet_count: r.count,
-      truncated_tail_bytes: 0, timeline_buckets: buckets, tx_window_ms: [0,r.duration_s * 1000] };
+    const ms = Math.min(r.duration_s*1000,elapsed_ms ?? r.duration_s*1000);
+    const count = Math.min(r.count,Math.round(ms*r.hz/1000));
+    const buckets = Array.from({ length: Math.ceil(ms/500) }, (_,i) => ({
+      t_ms: i*500, packets: Math.round(Math.min(count,(i+1)*r.hz/2)) - Math.round(Math.min(count,i*r.hz/2)), bytes: 0 }));
+    return { exit_code: 0, simulated: true, sha256_ok: true, bytes_received: count * 215, packet_count: count,
+      truncated_tail_bytes: 0, timeline_buckets: buckets, tx_window_ms: [0,ms] };
   }
 }
 
@@ -46,6 +50,7 @@ export class Acquisition {
     this.b = bench;
     this.configDir = options.configDir;
     const dir = this.configDir ?? configRoot;
+    this.scenarioDir = join(dir,'scenarios');
     this.fleet = options.fleet ? validateFleet(options.fleet) : loadFleet(join(dir,'fleet.json'));
     const profiles = options.profiles ?? (options.profile ? [options.profile] : listProfiles(join(dir,'profiles'),this.fleet));
     this.profiles = new Map(profiles.map(p => [p.profile_id,validateProfile(p,this.fleet)]));
@@ -57,6 +62,7 @@ export class Acquisition {
     const saved = this.store.load({});
     this.attempts = new Map(saved.attempts ?? []);
     this.mode = saved.capture_mode ?? 'sequential';
+    this.retakeIndex = saved.retake_index ?? null;
     this.prompt = saved.pending_prompt ?? null;
     this.orphans = [];
     this.publication = saved.publication ?? null;
@@ -72,7 +78,7 @@ export class Acquisition {
 
   save() {
     this.store.save({ schema_version: 1, selected_profile: this.selected, attempts: [...this.attempts],
-      capture_mode: this.mode, retake_queue: this.selected ? this.queue() : [], pending_prompt: this.prompt,
+      capture_mode: this.mode, retake_index:this.retakeIndex, retake_queue: this.selected ? this.queue() : [], pending_prompt: this.prompt,
       events: this.b.events, runs: this.b.runs, publication: this.publication, pending_tag: this.pendingTag });
   }
   editable() { this.b.expect('idle','synced','configured','ready'); }
@@ -93,6 +99,7 @@ export class Acquisition {
   select(id) {
     this.editable();
     this.install(id);
+    this.retakeIndex = null;
     this.b.log('control','Selected profile ' + id);
     this.save();
   }
@@ -128,13 +135,18 @@ export class Acquisition {
     return samples;
   }
   queue() { return [...this.latest().values()].filter(r => r.verdict === 'invalid').map(r => r.sample_index).sort((a,b)=>a-b); }
-  setMode(mode) {
+  setMode(mode, index = null) {
     this.editable();
     if (!['sequential','retake'].includes(mode)) throw new InputError('Unknown capture mode');
+    if (index !== null && (mode !== 'retake' || !this.queue().includes(index))) throw new InputError('样本不在重采队列中');
+    this.retakeIndex = index;
     this.mode = mode; this.save();
   }
   next() {
-    if (this.mode === 'retake') return this.queue()[0] ?? null;
+    if (this.mode === 'retake') {
+      const queue = this.queue();
+      return queue.includes(this.retakeIndex) ? this.retakeIndex : queue[0] ?? null;
+    }
     return this.nextSequential();
   }
   nextSequential() {
@@ -148,8 +160,7 @@ export class Acquisition {
   }
   async prepare(action) {
     const b = this.b, deploy = action === 'deploy', setup = ['setup','configure'].includes(action);
-    if (deploy) this.editable();
-    else if (setup) b.expect('synced','configured','ready',...(action === 'configure' ? ['idle'] : []));
+    if (deploy || setup) this.editable();
     else b.expect('configured','ready');
     if (this.orphans.length) throw conflict('Clear residual captures before preparing devices');
     b.phase = deploy ? 'deploying' : setup ? 'configuring' : 'checking';
@@ -276,8 +287,15 @@ export class Acquisition {
     if (!run) return {};
     if (node.device.role === 'tx') return { expected: run.count, packet_count: elapsed(run,run.hz,run.count) || 0 };
     const sink = node.adapter.runs?.get(run.id)?.sink, stats = sink?.stats();
-    if (!stats) return { expected: run.count, packet_count: this.b.mode === 'mock' ? elapsed(run,run.hz,run.count) || 0 : 0,
-      instantaneous_hz: this.b.mode === 'mock' && this.b.phase === 'recording' ? run.hz : 0 };
+    if (!stats) {
+      const mock = this.b.mode === 'mock', count = mock ? elapsed(run,run.hz,run.count) || 0 : 0;
+      const end = Math.ceil(2*count/run.hz), start = Math.max(0,end-40);
+      const timeline_buckets = Array.from({length:end-start},(_,i) => {
+        const b = start+i;
+        return { t_ms:b*500, packets:Math.min(count,Math.round((b+1)*run.hz/2))-Math.round(b*run.hz/2) };
+      });
+      return { expected:run.count, packet_count:count, timeline_buckets, instantaneous_hz:mock && this.b.phase==='recording' ? run.hz : 0 };
+    }
     const window = [run.txStart - sink.started, (run.txEnd ?? performance.now()) - sink.started];
     const stalled = run.txAccepted && zeroIntervals(stats.timeline_buckets,...window).trailing >=
       1000 * stallThreshold(this.b.plan.analysis.stall_zero_seconds,run.hz);
@@ -314,7 +332,8 @@ export class Acquisition {
           try { a = await node.adapter.abort(run); }
           catch (e) { if (!/Unknown run/i.test(e.message)) throw e; a = { aborted: true }; }
         } else {
-          a = await node.adapter.stop({ id: run.id, analyzeIntegrity: true });
+          a = await node.adapter.stop({ id: run.id, analyzeIntegrity: true,
+            ...(b.mode === 'mock' && run.userAbort && {elapsed_ms:Math.max(0,run.txEnd-run.txStart)}) });
         }
       } catch (e) {
         if (!ssh || b.mode !== 'real') throw e;
@@ -342,7 +361,8 @@ export class Acquisition {
       const auto_report = analyzeRun({ expected_count: run.count, sample_rate_hz: run.hz, duration_s: run.duration_s,
         aborted: run.userAbort, analysis_config: b.plan.analysis, tx_result: { ...tx, exit_code: run.txExit ?? (run.userAbort ? tx.exit_code : null) }, rx_results: rx });
       for (const a of rx) if (a.path) a.path = join(run.directory,basename(a.path));
-      manifest = { id: run.id, sample_index: run.sample_index, attempt: run.attempt, mode: b.mode, metadata: run.metadata,
+      manifest = { id: run.id, sample_index: run.sample_index, sample_key: sampleKey(run.batch,run.sample_index),
+        rx_aliases: rxAliasMap(run.metadata), attempt: run.attempt, mode: b.mode, metadata: run.metadata,
         started_at: run.started_at, stopped_at: run.stopped_at, directory: run.directory, expected_count: run.count,
         delay_us: run.delay_us, artifacts, verdict: auto_report.verdict, auto_report, manual_override: null };
       if (!this.publication) {
@@ -487,14 +507,42 @@ export class Acquisition {
   snapshot() {
     const b = this.b;
     this.heartbeat();
+    const p = b.plan, w = p.wifi, aliases = rxAliasMap(p), next = this.next(), [first,last] = p.index_range;
+    const samples = [...this.latest().values()].filter(r => r.sample_index >= first && r.sample_index <= last);
+    const valid = samples.filter(r => r.verdict === 'valid').length, total = last-first+1;
+    const history = b.runs.map(r => {
+      const batch = r.metadata.experiment_batch, expected = r.expected_count ?? null;
+      const names = r.rx_aliases ?? (r.metadata.wifi?.rx_nodes ? rxAliasMap(r.metadata) : {});
+      return { id:r.id, mode:r.mode, sample_index:r.sample_index, sample_key:r.sample_key ?? sampleKey(batch,r.sample_index),
+        started_at:r.started_at, stopped_at:r.stopped_at, batch, task:r.metadata.task, files:r.artifacts.length, attempt:r.attempt,
+        verdict:r.verdict, auto_verdict:r.auto_report?.verdict, manual_overridden:Boolean(r.manual_override),
+        rx_yields:r.artifacts.filter(a => a.role === 'rx').map((a,i) => {
+          const id = a.node_id ?? a.device_id;
+          return {node_id:id, rx_alias:names[id] ?? 'rx'+(i+1), packet_count:a.packet_count ?? null,
+            expected_count:expected, yield_ratio:expected && Number.isFinite(a.packet_count) ? a.packet_count/expected : null};
+        }), note:r.manual_override?.note, summary:r.auto_report?.summary, reasons:r.auto_report?.reasons };
+    });
+    const recent = history.find(r => r.batch === p.experiment_batch && r.task === p.task);
+    const recentRun = recent && b.runs.find(r => r.id === recent.id);
     return { mode: b.mode, revision: b.revision, phase: b.phase, plan: b.plan, selected_profile: this.selected,
+      batch_tag:batchTag(p.experiment_batch), sample_key_preview:sampleKey(p.experiment_batch,b.active?.sample_index ?? next),
+      batch_progress:{total, completed:samples.length, valid, invalid:samples.filter(r=>r.verdict==='invalid').length, remaining:total-samples.length},
+      scenario_data:loadScenario(this.scenarioDir,p.scenario),
       profiles: [...this.profiles.keys()], capture_mode: this.mode, retake_queue: this.queue(),
-      pending_prompt: this.prompt, orphans: this.orphans, next_index: this.next(), next_sequential_index: this.nextSequential(),
-      devices: b.nodes.map(n=>({ ...maskDevice(n.device), online:n.online, status:n.status, detail:n.detail,
-        nic:n.nic, agent_version:n.health?.agent_version, live:this.live(n) })),
+      pending_prompt: this.prompt, orphans: this.orphans, next_index: next, next_sequential_index: this.nextSequential(),
+      devices: b.nodes.map(n => {
+        const tx = n.device.role === 'tx', alias = tx ? 'tx' : aliases[n.device.id];
+        const artifact = tx && recentRun?.artifacts.find(a => a.role === 'tx' && (a.node_id ?? a.device_id) === n.device.id);
+        const result = artifact ? {packet_count:artifact.packet_count ?? null, expected_count:recentRun.expected_count ?? null,
+          yield_ratio:recentRun.expected_count && Number.isFinite(artifact.packet_count) ? artifact.packet_count/recentRun.expected_count : null}
+          : recent?.rx_yields.find(r => r.node_id === n.device.id);
+        return { ...maskDevice(n.device), online:n.online, status:n.status, detail:n.detail, rx_alias:alias,
+          position:(tx ? w.tx_position : w.rx_positions?.[alias]) ?? n.device.position,
+          last_sample:result ? { sample_index:recent.sample_index, sample_key:recent.sample_key, packet_count:result.packet_count,
+            expected_count:result.expected_count, yield_ratio:result.yield_ratio, verdict:recent.verdict } : null,
+          nic:n.nic, agent_version:n.health?.agent_version, live:this.live(n) };
+      }),
       active: b.active ? { id:b.active.id, sample_index:b.active.sample_index, attempt:b.active.attempt, started_at:b.active.started_at } : null,
-      history: b.runs.map(r=>({ id:r.id,mode:r.mode,sample_index:r.sample_index,started_at:r.started_at,stopped_at:r.stopped_at,
-        batch:r.metadata.experiment_batch, task:r.metadata.task, files:r.artifacts.length, attempt:r.attempt, verdict:r.verdict,
-        note:r.manual_override?.note, summary:r.auto_report?.summary, reasons:r.auto_report?.reasons })), events:b.events };
+      history, events:b.events };
   }
 }

@@ -4,6 +4,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { Workbench } from './src/workbench.js';
 import { InputError, validatePlan } from './src/plan.js';
+import { fromExperimentDescriptor, toExperimentDescriptor } from './src/profile.js';
+import { listScenarios, saveScenario } from './src/scenario.js';
 
 const assets = new Map(Object.entries({
   '/': 'text/html', '/styles.css': 'text/css', '/app.js': 'text/javascript', '/ui.js': 'text/javascript',
@@ -35,6 +37,11 @@ function checkOrigin(headers) {
   throw new InputError('Unexpected request origin.', 403);
 }
 
+function decodeSegment(value) {
+  try { return decodeURIComponent(value); }
+  catch { throw new InputError('无效的 URL 编码'); }
+}
+
 export function createWorkbenchServer(workbench = new Workbench()) {
   return createServer(async (request, response) => {
     const send = (status, data, type = 'application/json') => {
@@ -50,6 +57,7 @@ export function createWorkbenchServer(workbench = new Workbench()) {
         if (path === '/api/state') return send(200, workbench.snapshot());
         if (path === '/api/fleet') return send(200, workbench.controls().fleet);
         if (path === '/api/profiles') return send(200, [...workbench.controls().profiles.values()]);
+        if (path === '/api/scenarios') return send(200, listScenarios(workbench.controls().scenarioDir));
         if (parts[0] === 'api' && parts[1] === 'devices' && parts.length === 4 && parts[3] === 'logs') {
           const node = workbench.controls().node(parts[2]);
           const lines = Number(url.searchParams.get('lines') ?? 200);
@@ -68,18 +76,27 @@ export function createWorkbenchServer(workbench = new Workbench()) {
       } else {
         checkOrigin(request.headers);
         const method = request.method;
-        if (method === 'PUT' && path === '/api/fleet') {
+        if (method === 'POST' && path === '/api/scenarios' || method === 'PUT' && parts.length === 3 && parts[0] === 'api' && parts[1] === 'scenarios') {
+          return send(200, saveScenario(workbench.controls().scenarioDir,await readJson(request),method === 'PUT' ? decodeSegment(parts[2]) : undefined));
+        } else if (method === 'POST' && path === '/api/experiments/import') {
+          const { descriptor, options } = await readJson(request) ?? {};
+          if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options))) throw new InputError('无效的导入选项');
+          return send(200,fromExperimentDescriptor(descriptor,workbench.controls().fleet,options));
+        } else if (method === 'POST' && path === '/api/experiments/export') {
+          return send(200,toExperimentDescriptor(await readJson(request),workbench.controls().fleet));
+        } else if (method === 'PUT' && path === '/api/fleet') {
           workbench.controls().putFleet(await readJson(request));
         } else if (method === 'POST' && path === '/api/profiles') {
           workbench.controls().putProfile(await readJson(request));
         } else if (parts[0] === 'api' && parts[1] === 'profiles' && parts.length === 3 && method === 'PUT') {
-          workbench.controls().putProfile(await readJson(request),parts[2]);
+          workbench.controls().putProfile(await readJson(request),decodeSegment(parts[2]));
         } else if (parts[0] === 'api' && parts[1] === 'profiles' && parts.length === 3 && method === 'DELETE') {
-          workbench.controls().removeProfile(parts[2]);
+          workbench.controls().removeProfile(decodeSegment(parts[2]));
         } else if (parts[0] === 'api' && parts[1] === 'profiles' && parts.length === 4 && parts[3] === 'select' && method === 'POST') {
-          workbench.controls().select(parts[2]);
+          workbench.controls().select(decodeSegment(parts[2]));
         } else if (method === 'POST' && path === '/api/capture-mode') {
-          workbench.controls().setMode((await readJson(request))?.mode);
+          const data = await readJson(request);
+          workbench.controls().setMode(data?.mode,data?.sample_index);
         } else if (method === 'POST' && path === '/api/devices/reset-recommended') {
           await workbench.resetRecommended();
         } else if (method === 'POST' && path === '/api/devices/reset-all-rx') {

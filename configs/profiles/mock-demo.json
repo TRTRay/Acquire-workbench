@@ -4,7 +4,7 @@
   "mode": "mock",
   "experiment_batch": "demo",
   "task": "tracking",
-  "scenario": "Indoor tracking lab",
+  "scenario": "BL55_B122",
   "index_range": [
     1,
     60
@@ -26,11 +26,33 @@
     "rx_nodes": [
       "wifi-13",
       "wifi-14"
-    ]
+    ],
+    "rx_aliases": {
+      "wifi-13": "rx1",
+      "wifi-14": "rx2"
+    },
+    "tx_position": [
+      8.5,
+      9.96,
+      0.8
+    ],
+    "rx_positions": {
+      "rx1": [
+        5.3,
+        11.56,
+        0.8
+      ],
+      "rx2": [
+        5.3,
+        8.36,
+        0.8
+      ]
+    }
   },
   "analysis": {
     "stall_zero_seconds": 2.5,
     "min_packet_yield_ratio": 0.95,
     "max_rx_imbalance_ratio": 0.35
-  }
+  },
+  "description": "模拟双接收机采集与样本质检"
 }
