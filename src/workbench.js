@@ -55,8 +55,11 @@ export class Workbench {
     this.expect('idle', 'synced', 'configured', 'ready');
     if (revision !== this.revision) throw conflict('The plan has changed. Reopen the editor to load the latest version.');
     const valid = validatePlan(plan);
-    if (this.acquisition?.selected) {
+    if (this.acquisition?.managed) {
+      this.acquisition.managed = false;
       this.acquisition.selected = null;
+      this.acquisition.targetIndex = null;
+      this.acquisition.retakeIndex = null;
       this.mode = 'mock';
     }
     this.install(valid);
@@ -64,7 +67,7 @@ export class Workbench {
   }
 
   nextIndex() {
-    if (this.acquisition?.selected) return this.acquisition.next();
+    if (this.acquisition?.managed) return this.acquisition.next();
     const [first, last] = this.plan.index_range;
     const used = new Set(this.runs.filter(run => run.metadata.experiment_batch === this.plan.experiment_batch &&
       run.metadata.task === this.plan.task).map(run => run.sample_index));
@@ -153,7 +156,8 @@ export class Workbench {
 
   async command(action, options = {}) {
     const c = this.acquisition;
-    if (c?.selected) {
+    if (c?.managed) {
+      c.requireSelection();
       if (['deploy','configure','setup','preflight'].includes(action)) return c.prepare(action);
       if (action === 'start') return c.start();
       if (action === 'stop' && this.phase === 'stop-failed') return c.finish(this.active,options?.ssh_fallback === true);
@@ -170,7 +174,7 @@ export class Workbench {
   }
 
   snapshot() {
-    if (this.acquisition?.selected) return this.acquisition.snapshot();
+    if (this.acquisition?.managed) return this.acquisition.snapshot();
     return { mode: this.mode, revision: this.revision, phase: this.phase, plan: this.plan,
       devices: this.nodes.map(({ device, status, detail }) => ({ ...device, status, detail })),
       active: this.active ? this.trigger() : null, next_index: this.nextIndex(),

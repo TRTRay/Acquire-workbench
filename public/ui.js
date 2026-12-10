@@ -42,6 +42,37 @@ export async function api(path, options) {
   if (!response.ok) throw new Error(body.error || 'Request failed.');
   return body;
 }
+
+// WebViews may suppress native prompts. Keep focus, keyboard handling and cancellation in the page.
+let promptQueue = Promise.resolve();
+function requestModal(title, message, defaultValue, danger, type) {
+  const show = () => new Promise(resolve => {
+    let dialog = document.getElementById('modal-prompt');
+    if (!dialog) {
+      dialog = document.createElement('dialog'); dialog.id = 'modal-prompt'; document.body.append(dialog);
+    }
+    const previous = document.activeElement, inputMode = defaultValue !== undefined;
+    dialog.setAttribute('aria-labelledby','modal-prompt-title');
+    dialog.setAttribute('aria-describedby','modal-prompt-message');
+    dialog.innerHTML = `<form method="dialog"><h2 id="modal-prompt-title">${esc(title)}</h2>
+      <p id="modal-prompt-message">${esc(message)}</p>
+      ${inputMode ? `<label class="field">${type === 'date' ? '实验日期' : '输入内容'}<input id="modal-prompt-input" type="${type}" value="${esc(defaultValue)}" required></label>` : ''}
+      <div class="actions"><button value="cancel" formnovalidate>取消</button><button value="ok" class="${danger ? 'danger' : 'primary'}">确认</button></div></form>`;
+    dialog.returnValue = '';
+    dialog.addEventListener('close',() => {
+      const result = dialog.returnValue === 'ok' ? (inputMode ? dialog.querySelector('input').value : true) : (inputMode ? null : false);
+      if (previous?.isConnected) previous.focus();
+      resolve(result);
+    },{once:true});
+    dialog.showModal();
+    (dialog.querySelector('input') ?? dialog.querySelector('button[value="cancel"]')).focus();
+  });
+  const result = promptQueue.then(show);
+  promptQueue = result.catch(() => {});
+  return result;
+}
+export const confirmModal = (title,message,danger=false) => requestModal(title,message,undefined,danger,'text');
+export const promptModal = (title,message,defaultValue='',type='text') => requestModal(title,message,defaultValue,false,type);
 export const sample = index => index == null ? '—' : String(index).padStart(3, '0');
 export const time = iso => new Date(iso).toLocaleTimeString('en-GB', { hour12: false });
 export function duration(from, to = Date.now()) {

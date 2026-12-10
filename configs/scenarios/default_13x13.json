@@ -1,0 +1,7 @@
+{
+  "name": "default_13x13",
+  "description": "默认 13m × 13m 空间",
+  "vert_walls": [[0, 0, 13], [13, 0, 13]],
+  "hori_walls": [[0, 0, 13], [13, 0, 13]],
+  "invalid_block": []
+}

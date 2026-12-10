@@ -63,28 +63,49 @@ export class Acquisition {
     this.attempts = new Map(saved.attempts ?? []);
     this.mode = saved.capture_mode ?? 'sequential';
     this.retakeIndex = saved.retake_index ?? null;
+    this.targetIndex = null;
+    this.selected = null;
+    this.managed = Boolean(options.profile || options.configDir || options.profiles || saved.selected_profile || saved.profile_managed);
     this.prompt = saved.pending_prompt ?? null;
     this.orphans = [];
     this.publication = saved.publication ?? null;
     this.pendingTag = saved.pending_tag ?? null;
     if (saved.runs) bench.runs = saved.runs;
     if (saved.events) { bench.events = saved.events; bench.sequence = saved.events[0]?.id ?? 0; }
-    if (options.profile || options.configDir || options.profiles || saved.selected_profile) {
-      this.install(options.profile?.profile_id ?? saved.selected_profile ?? (this.profiles.has('mock-demo') ? 'mock-demo' : profiles[0].profile_id));
+    if (this.managed) {
+      const id = options.profile?.profile_id ?? (this.profiles.has(saved.selected_profile) ? saved.selected_profile :
+        this.profiles.has('mock-demo') ? 'mock-demo' : this.profiles.keys().next().value);
+      if (id !== undefined) {
+        this.install(id);
+        const index = saved.target_index;
+        if (id === saved.selected_profile && Number.isInteger(index) && index >= bench.plan.index_range[0] && index <= bench.plan.index_range[1]) {
+          this.targetIndex = index;
+          this.retakeIndex = this.queue().includes(index) ? index : null;
+        }
+      } else this.clearSelection();
     }
     if (this.publication) this.publish();
     if (this.pendingTag) this.commitTag();
   }
 
   save() {
-    this.store.save({ schema_version: 1, selected_profile: this.selected, attempts: [...this.attempts],
-      capture_mode: this.mode, retake_index:this.retakeIndex, retake_queue: this.selected ? this.queue() : [], pending_prompt: this.prompt,
+    this.store.save({ schema_version: 1, profile_managed: this.managed, selected_profile: this.selected, attempts: [...this.attempts],
+      capture_mode: this.mode, target_index:this.targetIndex, retake_index:this.retakeIndex, retake_queue: this.queue(), pending_prompt: this.prompt,
       events: this.b.events, runs: this.b.runs, publication: this.publication, pending_tag: this.pendingTag });
   }
   editable() { this.b.expect('idle','synced','configured','ready'); }
+  requireSelection() { if (!this.selected) throw conflict('当前无可用采集方案，请先新建或导入方案'); }
+  clearSelection() {
+    this.selected = null;
+    const b = this.b;
+    b.plan = null; b.mode = 'mock'; b.phase = 'idle'; b.nodes = []; b.revision++;
+    this.prompt = null; this.retakeIndex = null; this.targetIndex = null;
+  }
   install(id) {
     const p = selectProfile(this.profiles,id);
+    this.managed = true;
     this.selected = id;
+    this.retakeIndex = null; this.targetIndex = null;
     const b = this.b;
     b.plan = p; b.mode = p.mode; b.phase = 'idle'; b.revision++;
     if (this.prompt && (!this.prompt.nodes.every(id=>p.wifi.rx_nodes.includes(id)) ||
@@ -119,37 +140,48 @@ export class Acquisition {
     if (!id && [...this.profiles.keys()].some(key => key.toLowerCase() === p.profile_id.toLowerCase())) throw conflict('Profile already exists');
     if (this.configDir) saveProfile(join(this.configDir,'profiles'),p,this.fleet);
     this.profiles.set(p.profile_id,p);
-    if (p.profile_id === this.selected) this.install(this.selected);
+    if (this.selected === null || p.profile_id === this.selected) this.install(p.profile_id);
+    else this.b.revision++;
     this.save();
   }
   removeProfile(id) {
     this.editable();
-    if (id === this.selected) throw conflict('Select another profile before deleting this one');
     if (!this.profiles.has(id)) throw new InputError('Profile not found',404);
     if (this.configDir) deleteProfile(join(this.configDir,'profiles'),id);
     this.profiles.delete(id);
+    if (id === this.selected) {
+      if (this.profiles.size) this.install(this.profiles.keys().next().value);
+      else this.clearSelection();
+    } else this.b.revision++;
+    this.save();
   }
   latest() {
     const samples = new Map();
+    if (!this.selected) return samples;
     for (const r of this.b.runs) if (sameTask(this.b.plan,r.metadata) && !samples.has(r.sample_index)) samples.set(r.sample_index,r);
     return samples;
   }
   queue() { return [...this.latest().values()].filter(r => r.verdict === 'invalid').map(r => r.sample_index).sort((a,b)=>a-b); }
-  setMode(mode, index = null) {
+  setMode(mode, index = undefined) {
+    this.requireSelection();
     this.editable();
-    if (!['sequential','retake'].includes(mode)) throw new InputError('Unknown capture mode');
-    if (index !== null && (mode !== 'retake' || !this.queue().includes(index))) throw new InputError('样本不在重采队列中');
-    this.retakeIndex = index;
-    this.mode = mode; this.save();
+    if (mode !== undefined && !['sequential','retake'].includes(mode)) throw new InputError('Unknown capture mode');
+    const [first,last] = this.b.plan.index_range;
+    if (index != null && (!Number.isInteger(index) || index < first || index > last)) throw new InputError('样本编号超出方案范围');
+    if (mode !== undefined) this.mode = mode;
+    this.targetIndex = index ?? null;
+    this.retakeIndex = this.queue().includes(this.targetIndex) ? this.targetIndex : null;
+    this.save();
   }
   next() {
-    if (this.mode === 'retake') {
-      const queue = this.queue();
-      return queue.includes(this.retakeIndex) ? this.retakeIndex : queue[0] ?? null;
-    }
+    if (!this.selected) return null;
+    const [first,last] = this.b.plan.index_range;
+    if (this.targetIndex !== null && this.targetIndex >= first && this.targetIndex <= last) return this.targetIndex;
+    if (this.mode === 'retake') return this.queue()[0] ?? null;
     return this.nextSequential();
   }
   nextSequential() {
+    if (!this.selected) return null;
     const [first,last] = this.b.plan.index_range, used = this.latest();
     let i = first; while (used.has(i)) i++;
     return i <= last ? i : null;
@@ -159,6 +191,7 @@ export class Acquisition {
     return { role: node.device.role, channel, bandwidth, tx_rate_hex };
   }
   async prepare(action) {
+    this.requireSelection();
     const b = this.b, deploy = action === 'deploy', setup = ['setup','configure'].includes(action);
     if (deploy || setup) this.editable();
     else b.expect('configured','ready');
@@ -190,6 +223,7 @@ export class Acquisition {
   }
 
   async start() {
+    this.requireSelection();
     const b = this.b;
     b.expect('ready');
     if (this.orphans.length) throw conflict('Clear orphaned captures first');
@@ -406,6 +440,7 @@ export class Acquisition {
       }
     }
     if (!b.runs.some(r=>r.id === m.id)) b.runs.unshift(m);
+    this.targetIndex = null; this.retakeIndex = null;
     const ids = m.auto_report.reset_recommended_nodes;
     this.prompt = ids.length ? { run_id: m.id, sample_index: m.sample_index, nodes: ids, reasons: m.auto_report.reasons } : null;
     b.log('analysis','Sample ' + m.sample_index + ' · ' + m.verdict + ' · ' + m.auto_report.summary,m.verdict === 'valid' ? 'success' : 'warning');
@@ -438,6 +473,7 @@ export class Acquisition {
     return n;
   }
   async reset(ids) {
+    this.requireSelection();
     this.editable();
     const nodes = ids.map(id=>this.node(id));
     if (!nodes.length) return;
@@ -506,25 +542,45 @@ export class Acquisition {
   }
   snapshot() {
     const b = this.b;
-    this.heartbeat();
-    const p = b.plan, w = p.wifi, aliases = rxAliasMap(p), next = this.next(), [first,last] = p.index_range;
-    const samples = [...this.latest().values()].filter(r => r.sample_index >= first && r.sample_index <= last);
-    const valid = samples.filter(r => r.verdict === 'valid').length, total = last-first+1;
     const history = b.runs.map(r => {
       const batch = r.metadata.experiment_batch, expected = r.expected_count ?? null;
       const names = r.rx_aliases ?? (r.metadata.wifi?.rx_nodes ? rxAliasMap(r.metadata) : {});
       return { id:r.id, mode:r.mode, sample_index:r.sample_index, sample_key:r.sample_key ?? sampleKey(batch,r.sample_index),
         started_at:r.started_at, stopped_at:r.stopped_at, batch, task:r.metadata.task, files:r.artifacts.length, attempt:r.attempt,
-        verdict:r.verdict, auto_verdict:r.auto_report?.verdict, manual_overridden:Boolean(r.manual_override),
+        verdict:r.verdict, auto_verdict:r.auto_report?.verdict ?? r.verdict, manual_overridden:Boolean(r.manual_override),
         rx_yields:r.artifacts.filter(a => a.role === 'rx').map((a,i) => {
           const id = a.node_id ?? a.device_id;
           return {node_id:id, rx_alias:names[id] ?? 'rx'+(i+1), packet_count:a.packet_count ?? null,
             expected_count:expected, yield_ratio:expected && Number.isFinite(a.packet_count) ? a.packet_count/expected : null};
         }), note:r.manual_override?.note, summary:r.auto_report?.summary, reasons:r.auto_report?.reasons };
     });
+    if (this.selected === null) return {
+      profile_managed:true, mode:b.mode, revision:b.revision, phase:'idle', plan:null, selected_profile:null,
+      batch_tag:null, sample_key_preview:null,
+      batch_progress:{total:0, completed:0, valid:0, invalid:0, remaining:0}, batch_samples:[],
+      scenario_data:null, profiles:[], capture_mode:this.mode, target_index:null, retake_queue:[],
+      pending_prompt:null, orphans:this.orphans, next_index:null, next_sequential_index:null,
+      next_is_retake:false, latest_sample_index:null, devices:[], active:null, history, events:b.events
+    };
+    this.heartbeat();
+    const p = b.plan, w = p.wifi, aliases = rxAliasMap(p), next = this.next(), [first,last] = p.index_range;
+    const latestMap = this.latest();
+    const samples = [...latestMap.values()].filter(r => r.sample_index >= first && r.sample_index <= last).sort((a,b)=>a.sample_index-b.sample_index);
+    const valid = samples.filter(r => r.verdict === 'valid').length, total = last-first+1;
+    const items = new Map(history.map(item => [item.id,item])), attempts = new Map();
+    for (const r of b.runs) if (sameTask(p,r.metadata)) attempts.set(r.sample_index,(attempts.get(r.sample_index) ?? 0)+1);
+    const batch_samples = samples.map(r => {
+      const item = items.get(r.id);
+      return {id:r.id, sample_index:r.sample_index, sample_key:item.sample_key, attempt:r.attempt ?? 1,
+        total_attempts:attempts.get(r.sample_index), verdict:r.verdict, auto_verdict:r.auto_report?.verdict ?? r.verdict,
+        manual_overridden:Boolean(r.manual_override), in_retake_queue:r.verdict === 'invalid', note:r.manual_override?.note ?? '',
+        summary:r.auto_report?.summary ?? '', reasons:r.auto_report?.reasons ?? [], rx_yields:item.rx_yields,
+        started_at:r.started_at, stopped_at:r.stopped_at};
+    });
     const recent = history.find(r => r.batch === p.experiment_batch && r.task === p.task);
     const recentRun = recent && b.runs.find(r => r.id === recent.id);
-    return { mode: b.mode, revision: b.revision, phase: b.phase, plan: b.plan, selected_profile: this.selected,
+    return { profile_managed:true, mode: b.mode, revision: b.revision, phase: b.phase, plan: b.plan, selected_profile: this.selected,
+      batch_samples, target_index:this.targetIndex, next_is_retake:next !== null && latestMap.has(next), latest_sample_index:recent?.sample_index ?? null,
       batch_tag:batchTag(p.experiment_batch), sample_key_preview:sampleKey(p.experiment_batch,b.active?.sample_index ?? next),
       batch_progress:{total, completed:samples.length, valid, invalid:samples.filter(r=>r.verdict==='invalid').length, remaining:total-samples.length},
       scenario_data:loadScenario(this.scenarioDir,p.scenario),

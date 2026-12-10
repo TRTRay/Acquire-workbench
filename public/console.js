@@ -1,4 +1,4 @@
-import { api, download, esc, icon, sample, time } from './ui.js';
+import { api, download, esc, icon, sample, time, confirmModal } from './ui.js';
 import { mountTopology } from './topology.js';
 import { exportExperiment, mountConfigs } from './configs.js';
 
@@ -34,33 +34,45 @@ const kpi = (label,value,detail='',attrs='') => `<article class="metric" ${attrs
 
 // Static assets can be reloaded while a Phase 2 controller is still serving its older snapshot.
 function displayState(s) {
-  if (s.batch_progress) return s;
+  if (s.batch_progress) {
+    if (s.batch_samples) return s;
+    const latest=new Map();
+    for(const r of s.history) if(r.batch===s.plan?.experiment_batch && r.task===s.plan?.task && !latest.has(r.sample_index))latest.set(r.sample_index,r);
+    return {...s,batch_samples:[...latest.values()],target_index:s.target_index ?? null,
+      latest_sample_index:s.latest_sample_index ?? [...latest.keys()][0] ?? null,next_is_retake:latest.has(s.next_index)};
+  }
   const p=s.plan, [first,last]=p.index_range, total=last-first+1, latest=new Map();
   const tag=batch=>/^\d{4}-\d{2}-\d{2}$/.test(batch)?batch.slice(2).replaceAll('-',''):batch;
   const history=s.history.map(r=>({...r,sample_key:tag(r.batch)+'_'+sample(r.sample_index)}));
   for(const r of history) if(r.batch===p.experiment_batch && r.task===p.task && r.sample_index>=first &&
     r.sample_index<=last && !latest.has(r.sample_index)) latest.set(r.sample_index,r.verdict);
   const next=s.active?.sample_index ?? s.next_index, valid=[...latest.values()].filter(v=>v==='valid').length;
-  return {...s, history, batch_tag:tag(p.experiment_batch), sample_key_preview:next==null?null:tag(p.experiment_batch)+'_'+sample(next),
+  return displayState({...s, history, batch_tag:tag(p.experiment_batch), sample_key_preview:next==null?null:tag(p.experiment_batch)+'_'+sample(next),
     devices:s.devices.map((d,i)=>({...d,rx_alias:d.role==='tx'?'tx':p.wifi.rx_aliases?.[d.id] ?? 'rx'+i})),
-    batch_progress:{total,completed:latest.size,valid,invalid:latest.size-valid,remaining:total-latest.size}};
+    batch_progress:{total,completed:latest.size,valid,invalid:latest.size-valid,remaining:total-latest.size}});
 }
 
 export function mountConsole(initial) {
   let state=displayState(initial), view='', signature='', request=0, accepted=0, connected=true, noticeTimer, shown;
+  let selectedSampleIndex=state.latest_sample_index, latestRunId, sampleScope, sampleFilter='all', samplePage=0;
   const pending = new Set();
   const nav = document.querySelector('nav');
   nav.innerHTML='<a href="#console">采集控制台</a><a href="#configs">配置管理</a><a href="#runs">采集历史</a>';
   $('plan').id='configs';
   document.querySelector('.mode').insertAdjacentHTML('beforebegin','<label class="profile-picker">方案 <select id="profile-select"></select></label>');
-  $('console').innerHTML=`<div class="page-title"><div><div class="section-label">采集控制台</div><h1 id="profile-name"></h1><p id="context"></p></div><span class="phase" id="phase"></span></div>
+  $('console').innerHTML=`<section id="console-empty" class="card empty-state" hidden><h1>当前无可用采集方案</h1><p>新建或导入方案后即可开始采集。</p><a class="button primary" href="#configs">前往配置管理新建方案</a></section>
+    <div id="console-content"><div class="page-title"><div><div class="section-label">采集控制台</div><h1 id="profile-name"></h1><p id="context"></p></div><span class="phase" id="phase"></span></div>
     <div id="kpi" class="metrics"></div><div class="control-strip card workflow"><div id="modes" class="segments"></div><div id="trigger-actions" class="actions"></div></div>
-    <div id="warnings"></div><div class="workspace"><section><div class="wall-title"><h2>实时状态墙</h2><span class="counter" id="wall-count"></span></div><div id="wall"></div></section><aside class="rail">
-    <section class="card"><div class="card-head"><h2>最新样本分析与打标</h2></div><div id="analysis" class="rail-body"></div>
-    <div class="rail-body" id="tag-form" hidden><label class="field">样本备注<input id="tag-note" maxlength="4096" placeholder="输入备注，按 Enter 保存"></label><div id="tags" class="actions"></div></div></section>
+    <div id="target-lock" class="target-lock" hidden></div><div id="warnings"></div><div class="workspace"><section class="main-workspace"><div class="wall-title"><h2>实时状态墙</h2><span class="counter" id="wall-count"></span></div><div id="wall"></div>
+    <section class="card sample-list"><div class="card-head"><div><h2>批次样本列表</h2><p id="sample-count"></p></div></div>
+    <div class="sample-tools"><div id="sample-filters" class="segments"></div><input id="sample-search" type="search" aria-label="搜索批次样本" placeholder="#005、样本键或备注"></div>
+    <div class="table-wrap sample-scroll"><table class="sample-table"><thead><tr><th>编号与样本键</th><th>尝试状态</th><th>系统默认质检</th><th>当前标记与人工备注</th><th>操作</th></tr></thead><tbody id="sample-rows"></tbody></table></div>
+    <p id="sample-empty" class="empty-line" hidden>没有匹配的样本</p><div id="sample-pages" class="sample-pages"></div></section></section><aside class="rail">
+    <section class="card"><div class="card-head"><h2>样本详情与人工打标</h2><button id="back-latest" class="link-button" data-action="latest" hidden>回到最新</button></div><div id="analysis" class="rail-body"></div>
+    <div class="rail-body" id="tag-form" hidden><div class="chips reason-chips">${['走位偏差','人员闯入','环境干扰','设备异常'].map(r=>button('reason/'+r,r)).join('')}</div><label class="field">样本备注<input id="tag-note" maxlength="4096" placeholder="输入备注，按 Enter 保存"></label><div id="tags" class="actions"></div></div></section>
     <details class="card topology-panel" id="topology-panel"><summary>场景与设备 XY 拓扑</summary><div class="map"><canvas id="topology" role="img" aria-label="场景墙体、禁入区域与设备 XY 坐标（米）"></canvas>
     <div class="zoom"><button id="zoom-out" aria-label="缩小">−</button><button id="zoom-in" aria-label="放大">+</button><button id="fit">自适应</button></div></div><p id="map-legend"></p></details>
-    <section class="card"><div class="card-head"><h2>事件日志</h2><select class="compact" id="event-filter" aria-label="事件级别"><option value="">全部级别</option><option value="error">错误</option><option value="warning">警告</option><option value="success">成功</option><option value="info">信息</option></select></div><div id="events" class="events"></div></section></aside></div>`;
+    <section class="card"><div class="card-head"><h2>事件日志</h2><select class="compact" id="event-filter" aria-label="事件级别"><option value="">全部级别</option><option value="error">错误</option><option value="warning">警告</option><option value="success">成功</option><option value="info">信息</option></select></div><div id="events" class="events"></div></section></aside></div></div>`;
   $('runs').innerHTML=`<div class="page-title"><h1>采集历史</h1>${button('export','导出 SensingData 实验 JSON')}</div><div class="metrics" id="run-kpi"></div>
     <section class="card"><div class="card-head"><h2>样本记录</h2><div class="history-filters"><select id="verdict-filter" aria-label="判定筛选"><option value="">全部</option><option value="valid">仅正常</option><option value="invalid">仅废片</option></select>
     <input id="run-search" type="search" aria-label="搜索记录" placeholder="搜索样本编号或备注"></div></div><div class="table-wrap"><table><thead><tr>
@@ -79,8 +91,8 @@ export function mountConsole(initial) {
     const ratio=state.active ? (sent>0 ? count/sent : null) : last?.yield_ratio;
     const buckets=live.timeline_buckets ?? [], max=Math.max(w.sample_rate_hz/2,...buckets.map(b=>b.packets));
     const online=d.online===true?'在线':d.online===false?'离线':'待确认';
-    const nic=n ? [n.iface,'CH '+n.channel,n.frequency_mhz && n.frequency_mhz+' MHz',n.width,tx && n.tx_rate_hex].filter(Boolean).join(' · ') : '等待网卡读回';
-    return `<article class="card node ${tx?'tx-node':'rx-node'}"><div class="node-head"><span class="device-icon ${d.role}">${icon(d.role)}</span><div><h2>${esc(d.rx_alias.toUpperCase())} <span>· ${esc(d.id)}</span></h2><small>${esc(d.label)} · ${esc(d.ip)}</small></div><span class="status ${d.online===null?'neutral':d.online===false?'error':''}"><i></i>${online}</span></div>
+    const nic=n ? [n.iface,'CH '+n.channel,n.frequency_mhz && n.frequency_mhz+' MHz',n.width].filter(Boolean).join(' · ') : '等待网卡读回';
+    return `<article class="card node ${tx?'tx-node':'rx-node'}"><div class="node-head"><span class="device-icon ${d.role}">${icon(d.role)}</span><div><h2>${esc(d.rx_alias.toUpperCase())} <span>· ${esc(d.id)}</span></h2><small>${esc(d.label && d.label!==d.id ? d.label+' · '+d.ip : d.ip)}</small></div><span class="status ${d.online===null?'neutral':d.online===false?'error':''}"><i></i>${online}</span></div>
     <p class="nic">${esc(nic)}</p><div class="node-readout"><div class="node-number">${num(tx?w.sample_rate_hz:live.instantaneous_hz ?? 0)} <small>Hz</small>${tx?'<span> × '+num(w.duration_s)+' s</span>':''}</div>
     ${tx?'':'<span class="badge '+(ratio==null?'neutral':ratio>=.95?'valid':'invalid')+'">收包率 '+percent(ratio)+'</span>'}</div>
     ${tx?'<p class="timing-line">'+num(target)+' 包 · '+num(Math.round(1e6/w.sample_rate_hz))+' µs</p>':''}
@@ -91,6 +103,13 @@ export function mountConsole(initial) {
     <div class="node-actions">${button('reset/'+d.id,'重置网卡',!editable(state.phase))}${button('logs/'+d.id,'节点日志')}</div></article>`;
   }
   function renderConsole() {
+    const empty=!state.selected_profile || !state.plan;
+    $('console-empty').hidden=!empty; $('console-content').hidden=empty;
+    if(empty) {
+      for(const id of ['kpi','wall','analysis','sample-rows','modes','trigger-actions','warnings','target-lock'])$(id).replaceChildren();
+      $('tag-form').hidden=true; $('target-lock').hidden=true; $('map-legend').textContent='';
+      selectedSampleIndex=null; latestRunId=null; sampleScope=null; draw(state); return;
+    }
     const p=state.plan,w=p.wifi,phase=state.phase,locked=!editable(phase),next=state.next_index,queue=state.retake_queue;
     const latest=state.history.find(r=>r.batch===p.experiment_batch && r.task===p.task), progress=state.batch_progress;
     $('profile-name').textContent=p.profile_id;
@@ -102,29 +121,90 @@ export function mountConsole(initial) {
       kpi('待重采队列',queue.length,button('mode/retake','集中重采 →',locked,'link-button'),queue.length?'data-alert="true"':'')+
       kpi('射频参数','CH '+w.channel+' · '+esc(w.bandwidth),'<small>'+num(w.sample_rate_hz)+' Hz × '+num(w.duration_s)+' s</small>');
     $('modes').innerHTML=['sequential','retake'].map((m,i)=>`<button data-action="mode/${m}" aria-pressed="${state.capture_mode===m}" ${locked?'disabled':''}>${i?'集中重采 (待重采: '+queue.length+')':'顺采 #'+sample(state.next_sequential_index)}</button>`).join('')+
-      queue.map(i=>button('queue/'+i,'#'+sample(i),locked,'queue-pill')).join('');
+      (state.latest_sample_index!=null ? button('target/'+state.latest_sample_index,'重采刚采 #'+sample(state.latest_sample_index),locked) : '');
+    $('target-lock').hidden=state.target_index==null;
+    $('target-lock').innerHTML=state.target_index==null ? '' : `<span>已手动锁定目标：${state.next_is_retake?'重采':'采集'} #${sample(next)} (${esc(state.sample_key_preview)})，完成后自动恢复${state.capture_mode==='retake'?'集中重采':'顺采'}</span>${button('unlock','取消锁定',locked)}`;
     const nextStep={idle:'deploy',synced:'setup',configured:'preflight',ready:'start'}[phase];
     if (phase==='stop-failed') $('trigger-actions').innerHTML=button('cmd/stop','重试停止',pending.has('cmd/stop'),'primary')+button('fallback','SSH 强制清理',pending.has('fallback'),'danger');
     else if (state.active) $('trigger-actions').innerHTML=button('cmd/abort',phase==='finishing'?phases.finishing:'紧急中止',phase==='finishing'||pending.has('cmd/abort'),'danger');
-    else $('trigger-actions').innerHTML=steps.map(([cmd,label],i)=>button('cmd/'+cmd,(i+1)+'. '+label,
+    else $('trigger-actions').innerHTML=steps.map(([cmd,label],i)=>button('cmd/'+cmd,(i+1)+'. '+(cmd==='start' && next!=null ? (state.next_is_retake?'开始重采 #':'开始采集 #')+sample(next) : label),
       !connected || locked || pending.size>0 || state.orphans.length>0 || (i===2 && !['configured','ready'].includes(phase)) || (i===3 && (phase!=='ready'||next==null)),cmd===nextStep?'primary':'')).join('');
     const prompt=state.pending_prompt;
     $('warnings').innerHTML=(state.orphans.length?`<section class="warning">检测到残留采集进程 · ${state.orphans.map(o=>esc(o.device_id)).join('、')} ${button('clear','一键清理残留',locked)}</section>`:'')+
       (prompt?`<section class="warning"><b>#${sample(prompt.sample_index)} · 建议重置网卡</b>${reasonList(prompt.reasons)}<div class="actions">${button('recommended','重置故障节点网卡',locked)}${button('reset-all','重置全部 RX',locked)}${button('dismiss','暂不重置')}</div></section>`:'');
     $('wall-count').textContent='1 TX + '+w.rx_nodes.length+' RX';
     $('wall').innerHTML=state.devices.map(nodeCard).join('');
-    $('analysis').innerHTML=latest?`<b class="mono">${esc(latest.sample_key)} / #${sample(latest.sample_index)}</b> <span class="badge neutral">第 ${latest.attempt ?? 1} 次</span><p>${verdict(latest)}</p>${yields(latest.rx_yields)}${reasonList(latest.reasons)}`:'本批次尚无已采样本';
-    $('tag-form').hidden=!latest;
-    if (latest) {
-      if ($('tag-note').dataset.run!==latest.id || document.activeElement!==$('tag-note') && $('tag-note').dataset.saved!==(latest.note ?? '')) {
-        $('tag-note').value=latest.note ?? ''; $('tag-note').dataset.saved=latest.note ?? ''; $('tag-note').dataset.run=latest.id;
-      }
-      $('tags').innerHTML=button('tag/'+latest.id+'/invalid','标为废片',locked)+button('tag/'+latest.id+'/valid','改为正常',locked)+button('manifest/'+latest.id,'查看 Manifest');
+    const scope=JSON.stringify([state.selected_profile,p.experiment_batch,p.task]);
+    if(sampleScope!==scope || latestRunId!==latest?.id) {
+      if(sampleScope!==scope){samplePage=0;sampleFilter='all';$('sample-search').value='';}
+      selectedSampleIndex=state.latest_sample_index; latestRunId=latest?.id; sampleScope=scope;
     }
+    renderSamples(); renderInspection();
     const filter=$('event-filter').value;
     $('events').innerHTML=state.events.filter(e=>!filter||e.level===filter).map(e=>`<div class="event"><time>${time(e.at)}</time><i class="${esc(e.level)}"></i><div><span class="source">${esc(({control:'控制',analysis:'分析',system:'系统'})[e.source] ?? e.source)}</span>${esc(eventMessage(e.message))}</div></div>`).join('')||'<p class="empty-line">暂无匹配事件</p>';
     $('map-legend').textContent=[p.scenario,...state.devices.map(d=>d.rx_alias.toUpperCase()+' ('+d.id+')')].filter(Boolean).join(' · ');
     draw(state);
+  }
+  function inspectedSample() {
+    return state.batch_samples.find(r=>r.sample_index===selectedSampleIndex) ?? state.history.find(r=>
+      r.sample_index===selectedSampleIndex && r.batch===state.plan?.experiment_batch && r.task===state.plan?.task);
+  }
+  function renderInspection() {
+    const r=inspectedSample(), locked=!editable(state.phase) || !connected;
+    $('back-latest').hidden=!r || selectedSampleIndex===state.latest_sample_index;
+    $('analysis').innerHTML=r ? `<b class="mono">${esc(r.sample_key)} / #${sample(r.sample_index)}</b>
+      <p><span class="badge neutral">第 ${r.attempt ?? 1} 次 · 共 ${r.total_attempts ?? r.attempt ?? 1} 次尝试</span></p>
+      <div class="quality-block"><h3>系统默认质检</h3>${verdict({verdict:r.auto_verdict ?? r.verdict})}${yields(r.rx_yields)}
+      <p>${esc(r.summary)}</p>${reasonList(r.reasons)}</div>
+      <div class="quality-block"><h3>当前生效状态</h3><span class="badge ${r.verdict}">${r.verdict==='valid'?'正常':'待重采'}</span>${r.manual_overridden?' <span class="badge neutral">人工覆写</span>':''}</div>` : '本批次尚无已采样本';
+    $('tag-form').hidden=!r;
+    if(!r)return;
+    const input=$('tag-note');
+    if(input.dataset.run!==r.id || document.activeElement!==input && input.dataset.saved!==(r.note ?? '')) {
+      input.value=r.note ?? ''; input.dataset.saved=r.note ?? ''; input.dataset.run=r.id;
+    }
+    input.disabled=locked;
+    for(const chip of document.querySelectorAll('.reason-chips button'))chip.disabled=locked;
+    $('tags').innerHTML=button('tag/'+r.id+'/invalid','标为废片（加入重采）',locked)+button('tag/'+r.id+'/valid','改为正常',locked)+
+      button('target/'+r.sample_index,'立即重采此条',locked)+button('manifest/'+r.id,'查看 Manifest');
+  }
+  function renderSamples() {
+    if(!state.plan)return;
+    const [first,last]=state.plan.index_range, records=new Map(state.batch_samples.map(r=>[r.sample_index,r]));
+    const locked=!editable(state.phase) || !connected, query=$('sample-search').value.trim().toLowerCase(), pageSize=200;
+    $('sample-count').textContent=`已采 ${records.size} / 总计 ${last-first+1} · 待重采 ${state.retake_queue.length}`;
+    $('sample-filters').innerHTML=[['all','全部'],['captured','已采'],['invalid','待重采'],['valid','正常'],['empty','未采']].map(([id,title])=>
+      `<button data-action="filter/${id}" aria-pressed="${sampleFilter===id}">${title}</button>`).join('');
+    const matches=(i,r)=> (!query || ['#'+sample(i),state.batch_tag+'_'+sample(i),r?.note].some(v=>String(v ?? '').toLowerCase().includes(query)));
+    function* candidates() {
+      if(['captured','invalid','valid'].includes(sampleFilter)) {
+        for(const [i,r] of [...records].sort(([a],[b])=>a-b)) if((sampleFilter==='captured'||r.verdict===sampleFilter) && matches(i,r))yield i;
+      } else {
+        for(let i=first;i<=last;i++) {
+          const r=records.get(i);
+          if((sampleFilter!=='empty'||!r) && matches(i,r))yield i;
+        }
+      }
+    }
+    let skipped=0; const indices=[];
+    for(const i of candidates()) {
+      if(skipped++<samplePage*pageSize)continue;
+      indices.push(i); if(indices.length>pageSize)break;
+    }
+    if(!indices.length && samplePage>0){samplePage=0;return renderSamples();}
+    const hasNext=indices.length>pageSize;
+    $('sample-rows').innerHTML=indices.slice(0,pageSize).map(i=>{
+      const r=records.get(i), target=i===state.next_index, inspected=r && i===selectedSampleIndex;
+      const rates=r?.rx_yields?.map(y=>esc(y.rx_alias)+' '+percent(y.yield_ratio)).join(' · ') ?? '';
+      return `<tr data-sample-index="${i}" ${r?'tabindex="0" aria-selected="'+Boolean(inspected)+'"':''} class="${target?'next-sample ':''}${inspected?'inspected-sample':''}">
+        <td><b class="mono">#${sample(i)}</b><small class="mono">${esc(r?.sample_key ?? state.batch_tag+'_'+sample(i))}</small>${target?'<span class="badge target-badge">'+(state.next_is_retake?'下次重采':'下次采集')+'</span>':''}</td>
+        <td>${r?'第 '+(r.attempt ?? 1)+' 次':'未采'}</td><td>${r?'<span class="quality-label">质检: '+((r.auto_verdict ?? r.verdict)==='valid'?'正常':'废片')+'</span><small>'+rates+'</small>':'—'}</td>
+        <td>${r?'<span class="badge '+r.verdict+'">'+(r.verdict==='valid'?'正常':'待重采')+'</span>'+(r.manual_overridden?' <span class="badge neutral">人工</span>':'')+'<small class="sample-note" title="'+esc(r.note)+'">'+esc(r.note)+'</small>':'未采'}</td>
+        <td><div class="row-actions">${r?button('tag/'+r.id+'/'+(r.verdict==='valid'?'invalid':'valid'),r.verdict==='valid'?'加入重采':'移出重采',locked)+button('target/'+i,'立即重采',locked):button('target/'+i,'选为下次',locked)}</div></td></tr>`;
+    }).join('');
+    $('sample-empty').hidden=!!indices.length;
+    $('sample-pages').innerHTML=samplePage>0 || hasNext ? button('page/'+(samplePage-1),'上一页',samplePage===0)+
+      `<span>第 ${samplePage+1} 页 · 每页最多 ${pageSize} 条</span>`+button('page/'+(samplePage+1),'下一页',!hasNext) : '';
   }
   function renderHistory() {
     const all=state.history, search=$('run-search').value.trim().toLowerCase(), filter=$('verdict-filter').value;
@@ -142,9 +222,10 @@ export function mountConsole(initial) {
     }
     const picker=$('profile-select');
     if (picker.dataset.list!==JSON.stringify(state.profiles)) {
-      picker.replaceChildren(...state.profiles.map(id=>new Option(id,id))); picker.dataset.list=JSON.stringify(state.profiles);
+      picker.replaceChildren(...(state.profiles.length?state.profiles.map(id=>new Option(id,id)):[new Option('暂无方案','')])); picker.dataset.list=JSON.stringify(state.profiles);
     }
-    picker.value=state.selected_profile; picker.disabled=!editable(state.phase);
+    picker.value=state.selected_profile ?? ''; picker.disabled=!editable(state.phase) || !state.profiles.length;
+    document.querySelector('[data-action="export"]').disabled=!state.plan;
     document.querySelector('.mode').textContent=state.mode==='real'?'实机模式':'演示模式';
     if(view==='console') renderConsole();
     if(view==='runs') renderHistory();
@@ -156,7 +237,7 @@ export function mountConsole(initial) {
     try {
       const next=await api('state');
       if (id<accepted) return;
-      if (!next.selected_profile) { location.reload(); return; }
+      if (!next.profile_managed && !next.selected_profile) { location.reload(); return; }
       const s=JSON.stringify(next), changed=!connected||s!==signature;
       accepted=id; state=displayState(next); connected=true; signature=s;
       $('connection').textContent='控制器已连接';
@@ -168,18 +249,26 @@ export function mountConsole(initial) {
     $('manifest-json').textContent=JSON.stringify(data,null,2); $('manifest').showModal();
   }
   async function perform(action) {
+    const [op,id,value]=action.split('/');
+    if(op==='filter'){sampleFilter=id;samplePage=0;renderSamples();return;}
+    if(op==='page'){samplePage=Number(id);renderSamples();return;}
+    if(op==='latest'){selectedSampleIndex=state.latest_sample_index;renderSamples();renderInspection();return;}
+    if(op==='reason'){
+      const input=$('tag-note'), notes=input.value.split(/[；;]/).map(v=>v.trim()).filter(Boolean);
+      if(!notes.includes(id))notes.push(id);input.value=notes.join('；');input.focus();return;
+    }
     if(pending.has(action))return;
     pending.add(action);
-    const [op,id,value]=action.split('/');
     if(op==='cmd' && view==='console')renderConsole();
     try {
       if(op==='cmd') await send('commands/'+id);
-      if(op==='fallback' && confirm('通过 SSH 强制停止未确认的采集进程？')) await send('commands/stop','POST',{ssh_fallback:true});
+      if(op==='fallback' && await confirmModal('SSH 强制清理','通过 SSH 强制停止未确认的采集进程？',true)) await send('commands/stop','POST',{ssh_fallback:true});
       if(op==='mode'||op==='queue') await send('capture-mode','POST',op==='queue'?{mode:'retake',sample_index:Number(id)}:{mode:id});
+      if(op==='target'||op==='unlock') await send('capture-mode','POST',{target_index:op==='unlock'?null:Number(id)});
       if(op==='reset') await send('devices/'+key(id)+'/reset-nic');
       if(op==='logs') modal(id+' · 节点日志',await api('devices/'+key(id)+'/logs?lines=200'));
       if(op==='manifest') modal('样本 Manifest',await api('runs/'+key(id)));
-      if(op==='tag') await send('runs/'+key(id)+'/tag','PATCH',{verdict:value,note:view==='console'?$('tag-note').value:state.history.find(r=>r.id===id)?.note});
+      if(op==='tag') await send('runs/'+key(id)+'/tag','PATCH',{verdict:value,note:view==='console' && $('tag-note').dataset.run===id?$('tag-note').value:state.history.find(r=>r.id===id)?.note ?? ''});
       if(op==='select') await send('profiles/'+key(id)+'/select');
       if(op==='export') await exportExperiment(state.plan);
       const dest={clear:'orphans/clear',recommended:'devices/reset-recommended','reset-all':'devices/reset-all-rx',dismiss:'prompt/dismiss'}[op];
@@ -187,7 +276,18 @@ export function mountConsole(initial) {
     } catch(e) { notify(e.message); }
     finally { pending.delete(action); await refresh(); if(view==='console') renderConsole(); }
   }
-  document.addEventListener('click',e=>{const el=e.target.closest('[data-action]'); if(el)perform(el.dataset.action);});
+  document.addEventListener('click',e=>{
+    const el=e.target.closest('[data-action]');
+    if(el){e.stopPropagation();if(!el.disabled)perform(el.dataset.action);return;}
+    const row=e.target.closest('[data-sample-index][tabindex]');
+    if(row){selectedSampleIndex=Number(row.dataset.sampleIndex);renderSamples();renderInspection();}
+  });
+  $('sample-rows').onkeydown=e=>{
+    if(e.target.matches('tr[tabindex]') && ['Enter',' '].includes(e.key)){
+      e.preventDefault();selectedSampleIndex=Number(e.target.dataset.sampleIndex);renderSamples();renderInspection();
+    }
+  };
+  $('sample-search').oninput=()=>{samplePage=0;renderSamples();};
   $('tag-note').onkeydown=e=>{
     if(e.key==='Enter' && !e.isComposing && editable(state.phase)) {
       const r=state.history.find(r=>r.id===e.target.dataset.run);

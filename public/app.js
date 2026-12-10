@@ -3,7 +3,7 @@ import { mountEditor } from './editor.js';
 import { mountTopology } from './topology.js';
 
 const initial = await api('state').catch(() => null);
-if (initial?.selected_profile) {
+if (initial?.profile_managed || initial?.selected_profile) {
   const { mountConsole } = await import('./console.js');
   mountConsole(initial);
 } else {

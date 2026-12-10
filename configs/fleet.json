@@ -16,7 +16,7 @@
   "devices": [
     {
       "id": "wifi-8",
-      "label": "小电脑 8",
+      "label": "wifi-8",
       "ip": "192.168.0.80",
       "capabilities": [
         "wifi5300_tx",
@@ -30,7 +30,7 @@
     },
     {
       "id": "wifi-13",
-      "label": "小电脑 13",
+      "label": "wifi-13",
       "ip": "192.168.0.130",
       "capabilities": [
         "wifi5300_tx",
@@ -44,7 +44,7 @@
     },
     {
       "id": "wifi-14",
-      "label": "小电脑 14",
+      "label": "wifi-14",
       "ip": "192.168.0.140",
       "capabilities": [
         "wifi5300_tx",

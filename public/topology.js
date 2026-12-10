@@ -91,7 +91,7 @@ export function mountTopology(canvas) {
       ctx.fillStyle = '#163235'; ctx.fillRect(lx, py - 10, w, 20);
       ctx.fillStyle = color; ctx.fillText(label, lx + 6, py + 4);
     }
-    if (view.plan.modal?.includes('robot') && view.plan.robot) {
+    if (view.plan?.modal?.includes('robot') && view.plan.robot) {
       const span = Math.max(2, right - left, top - bottom);
       const route = [[cx-span*.24, cy-span*.1], [cx-span*.08, cy-span*.1], [cx+span*.1, cy+span*.13], [cx+span*.24, cy+span*.13]];
       line(route.map(([px, py]) => [x(px), y(py)]), '#dda464', [3, 4], 1.5);

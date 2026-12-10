@@ -96,10 +96,11 @@ export function createWorkbenchServer(workbench = new Workbench()) {
           workbench.controls().select(decodeSegment(parts[2]));
         } else if (method === 'POST' && path === '/api/capture-mode') {
           const data = await readJson(request);
-          workbench.controls().setMode(data?.mode,data?.sample_index);
+          workbench.controls().setMode(data?.mode,data?.target_index !== undefined ? data.target_index : data?.sample_index);
         } else if (method === 'POST' && path === '/api/devices/reset-recommended') {
           await workbench.resetRecommended();
         } else if (method === 'POST' && path === '/api/devices/reset-all-rx') {
+          workbench.controls().requireSelection();
           await workbench.controls().reset(workbench.plan.wifi.rx_nodes);
         } else if (parts[0] === 'api' && parts[1] === 'devices' && parts.length === 4 && parts[3] === 'reset-nic' && method === 'POST') {
           await workbench.resetNic(parts[2]);

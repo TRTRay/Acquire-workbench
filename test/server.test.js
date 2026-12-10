@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
-import { request as httpRequest } from 'node:http';
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createServer, request as httpRequest } from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createWorkbenchServer } from '../server.js';
@@ -52,14 +54,31 @@ test('mutating requests validate the origin against the incoming Host and protoc
 });
 
 test('standalone server uses HOST and accepts a CLI port override', async t => {
-  const child = spawn(process.execPath, [fileURLToPath(new URL('../server.js', import.meta.url)), '--port=0'], {
+  // Run the actual entry point against an isolated installation, never the operator's fleet/state.
+  const dir=mkdtempSync(join(tmpdir(),'wimap-launch-test-'));
+  for(const path of ['server.js','package.json','src','configs','examples'])cpSync(new URL('../'+path,import.meta.url),join(dir,path),{recursive:true});
+  symlinkSync(fileURLToPath(new URL('../node_modules',import.meta.url)),join(dir,'node_modules'),'junction');
+  const fleetPath=join(dir,'configs','fleet.json'), fleet=JSON.parse(readFileSync(fleetPath,'utf8'));
+  const probes=[];
+  for(const d of fleet.devices) {
+    const probe=createServer((req,res)=>res.end('{"ok":true}'));
+    probe.listen(0,'127.0.0.1');await once(probe,'listening');probes.push(probe);
+    Object.assign(d,{ip:'127.0.0.1',username:'test',agent_port:probe.address().port});
+  }
+  writeFileSync(fleetPath,JSON.stringify(fleet));
+  const child = spawn(process.execPath, [join(dir,'server.js'), '--port=0'], {
     env: { ...process.env, HOST: 'localhost', PORT: 'invalid' }, stdio: ['ignore', 'pipe', 'pipe']
   });
   const exited = once(child, 'exit');
-  t.after(async () => { child.kill(); await exited; });
+  let diagnostic='';child.stderr.on('data',chunk=>diagnostic+=chunk);
+  t.after(async () => {
+    child.kill(); await exited;
+    await Promise.all(probes.map(probe=>new Promise(resolve=>{probe.close(resolve);probe.closeAllConnections();})));
+    rmSync(dir,{recursive:true,force:true});
+  });
   const first = await Promise.race([once(child.stdout, 'data'), exited]);
   const match = /http:\/\/localhost:(\d+)/.exec(String(first[0]));
-  assert.ok(match, 'server should listen on the configured host and an ephemeral port');
+  assert.ok(match, 'server should listen on the configured host and an ephemeral port: '+diagnostic);
   assert.deepEqual(await (await fetch(match[0] + '/healthz')).json(), { ok: true, port: Number(match[1]), pid: child.pid });
 });
 

@@ -133,7 +133,7 @@ export function validateProfile(input, fleet) {
   }
   validateMetadata(p);
   timing(w.sample_rate_hz, w.duration_s);
-  w.packet_length ??= 100; w.inject_mode ??= 1; w.pre_roll_ms ??= 200; w.post_roll_ms ??= 300;
+  w.tx_rate_hex ??= '0x4101'; w.packet_length ??= 100; w.inject_mode ??= 1; w.pre_roll_ms ??= 200; w.post_roll_ms ??= 300;
   if (!Number.isInteger(w.channel) || w.channel < 1 || w.channel > 196 || !['HT20','HT40+','HT40-'].includes(w.bandwidth) ||
       !/^0x[0-9a-f]{1,8}$/i.test(w.tx_rate_hex) || !Number.isInteger(w.packet_length) || w.packet_length < 1 ||
       w.packet_length > 2304 || ![0,1].includes(w.inject_mode) ||
@@ -153,7 +153,12 @@ export function loadProfile(dir, id, fleet) {
   if (p.profile_id !== id) throw new InputError('Profile ID differs from filename');
   return validateProfile(p, fleet);
 }
-export const listProfiles = (dir, fleet) => readdirSync(dir).filter(f => f.endsWith('.json')).sort().map(f => loadProfile(dir, f.slice(0,-5), fleet));
+export function listProfiles(dir, fleet) {
+  let files;
+  try { files = readdirSync(dir); }
+  catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  return files.filter(f => f.endsWith('.json')).sort().map(f => loadProfile(dir, f.slice(0,-5), fleet));
+}
 export function selectProfile(profiles, id) {
   const profile = profiles.get(id);
   if (!profile) throw new InputError('Unknown profile',404);
