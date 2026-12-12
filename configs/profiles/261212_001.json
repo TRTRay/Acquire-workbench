@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "profile_id": "261212_001",
+  "experiment_batch": "2026-12-12",
+  "mode": "real",
+  "task": "tracking",
+  "modal": [
+    "wifi"
+  ],
+  "index_range": [
+    1,
+    10
+  ],
+  "scenario": "default_13x13",
+  "wifi": {
+    "tx_node": "wifi-8",
+    "rx_nodes": [
+      "wifi-13",
+      "wifi-14"
+    ],
+    "rx_aliases": {
+      "wifi-13": "rx1",
+      "wifi-14": "rx2"
+    },
+    "tx_position": [
+      8.5,
+      9.96,
+      0.8
+    ],
+    "rx_positions": {
+      "rx1": [
+        5.3,
+        11.56,
+        0.8
+      ],
+      "rx2": [
+        5.3,
+        8.36,
+        0.8
+      ]
+    },
+    "channel": 64,
+    "bandwidth": "HT20",
+    "sample_rate_hz": 1000,
+    "duration_s": 10,
+    "tx_rate_hex": "0x4101",
+    "packet_length": 100,
+    "inject_mode": 1,
+    "pre_roll_ms": 200,
+    "post_roll_ms": 300
+  },
+  "analysis": {
+    "stall_zero_seconds": 2.5,
+    "min_packet_yield_ratio": 0.95,
+    "max_rx_imbalance_ratio": 0.35
+  }
+}
