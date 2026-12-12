@@ -1,5 +1,7 @@
 import { createServer } from 'node:http';
+import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { Workbench } from './src/workbench.js';
@@ -132,9 +134,17 @@ export function createWorkbenchServer(workbench = new Workbench()) {
   });
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function isDirectEntry(argv1) {
+  if (!argv1) return false;
+  const direct = pathToFileURL(resolve(argv1)).href;
+  if (import.meta.url === direct) return true;
+  try { return import.meta.url === pathToFileURL(realpathSync(argv1)).href; }
+  catch { return false; }
+}
+
+if (isDirectEntry(process.argv[1])) {
   const { values } = parseArgs({ options: { port: { type: 'string' } } });
-  const input = values.port ?? process.env.PORT ?? '4173';
+  const input = values.port ?? process.env.PORT ?? '4178';
   const port = Number(input);
   if (!/^\d+$/.test(input) || !Number.isInteger(port) || port > 65535) {
     throw new Error('PORT or --port must be an integer between 0 and 65535.');
@@ -143,10 +153,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const local = path => fileURLToPath(new URL(path,import.meta.url));
   const workbench = new Workbench({ configDir: local('./configs/'), captureDir: local('./captures/'),
     storePath: local('./state/workbench-state.json') });
-  workbench.detectOrphans().catch(e=>console.error(e.message));
   const server = createWorkbenchServer(workbench);
   server.on('error', error => { console.error(error.message); process.exitCode = 1; });
   server.listen(port, host, () => {
+    workbench.detectOrphans().catch(e => console.error(e.message));
     console.log('WiMap Acquire is running at http://' + (host.includes(':') ? '[' + host + ']' : host) + ':' + server.address().port);
   });
+  let shuttingDown = false;
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.on(signal, () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      const force = setTimeout(() => process.exit(0), 3000);
+      force.unref();
+      server.close(() => process.exit(0));
+      server.closeIdleConnections?.();
+    });
+  }
 }

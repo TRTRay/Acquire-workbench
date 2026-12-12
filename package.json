@@ -6,9 +6,9 @@
   "engines": { "node": ">=22" },
   "scripts": {
     "start": "node server.js",
-    "up": "Start-Acquire.cmd",
-    "down": "Stop-Acquire.cmd",
-    "status": "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/acquire-ctl.ps1 -Action status",
+    "up": "node scripts/ctl.mjs start",
+    "down": "node scripts/ctl.mjs stop",
+    "status": "node scripts/ctl.mjs status",
     "test": "node --test",
     "check": "node scripts/check.mjs"
   },

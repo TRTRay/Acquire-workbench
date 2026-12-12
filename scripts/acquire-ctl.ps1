@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory)][ValidateSet('start', 'stop', 'status', 'run-supervisor')][string]$Action,
     # This controller owns exactly one tailnet port.
-    [ValidateRange(4173, 4173)][int]$Port = 4173
+    [ValidateRange(4178, 4178)][int]$Port = 4178
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,6 +17,9 @@ $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $target = "127.0.0.1:$Port"
 $nodeArgs = '--title={0}-{1} "{2}" --port {3}' -f $taskName, $identity.User.Value, (Join-Path $repo 'server.js'), $Port
 $taskArgs = '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -Action run-supervisor -Port {1}' -f $PSCommandPath, $Port
+$legacyPort = 4173
+$legacyNodeArgs = '--title={0}-{1} "{2}" --port {3}' -f $taskName, $identity.User.Value, (Join-Path $repo 'server.js'), $legacyPort
+$legacyTaskArgs = '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -Action run-supervisor -Port {1}' -f $PSCommandPath, $legacyPort
 $windowsPS = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 
@@ -35,7 +38,7 @@ function Open-Lock($name) {
 function Get-AcquireTask {
     $task = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
     if ($task -and ($task.Actions.Count -ne 1 -or $task.Actions[0].Execute -ne $windowsPS -or
-        $task.Actions[0].Arguments -ne $taskArgs -or $task.Principal.UserId -notin @($identity.Name, $identity.User.Value, $env:USERNAME))) {
+        $task.Actions[0].Arguments -notin @($taskArgs, $legacyTaskArgs) -or $task.Principal.UserId -notin @($identity.Name, $identity.User.Value, $env:USERNAME))) {
         throw "Task $taskName belongs to a different launcher or user."
     }
     $task
@@ -44,7 +47,9 @@ function Get-AcquireTask {
 function Get-OwnedNodes {
     # The tag, server path and creation time distinguish our process from other listeners and recycled PIDs.
     foreach ($item in Get-CimInstance Win32_Process -Filter "Name='node.exe'") {
-        if (!$item.CommandLine -or !$item.CommandLine.TrimEnd().EndsWith(" $nodeArgs", [StringComparison]::OrdinalIgnoreCase)) { continue }
+        $cmdLine = if ($item.CommandLine) { $item.CommandLine.TrimEnd() } else { '' }
+        if (!$cmdLine -or (!$cmdLine.EndsWith(" $nodeArgs", [StringComparison]::OrdinalIgnoreCase) -and
+            !$cmdLine.EndsWith(" $legacyNodeArgs", [StringComparison]::OrdinalIgnoreCase))) { continue }
         $proc = Get-Process -Id $item.ProcessId -ErrorAction SilentlyContinue
         if ($proc -and $proc.Handle -and [Math]::Abs(($proc.StartTime - $item.CreationDate).TotalMilliseconds) -lt 1) {
             $proc
@@ -217,8 +222,12 @@ function Show-Status {
 
 function Start-Controller {
     $task = Get-AcquireTask
+    if ($task -and $task.Actions[0].Arguments -eq $legacyTaskArgs) {
+        Stop-Controller | Out-Null
+        $task = $null
+    }
     if (Test-Path -LiteralPath $stopFile) { Remove-Item -LiteralPath $stopFile }
-    if ($task.State -ne 'Running') {
+    if (!$task -or $task.State -ne 'Running') {
         $exec = New-ScheduledTaskAction -Execute $windowsPS -Argument $taskArgs -WorkingDirectory $repo
         $trigger = New-ScheduledTaskTrigger -AtLogOn -User $identity.Name
         $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Limited
@@ -267,8 +276,16 @@ function Stop-Controller {
         Get-OwnedNodes | ForEach-Object { Stop-Node $_ }
         $before = Get-ServeConfig
         if ($before.TCP."$Port") { Invoke-Tailscale "serve --tcp=$Port off" | Out-Null }
+        $legacyRule = $before.TCP."$legacyPort"
+        if ($legacyRule -and $legacyRule.TCPForward -eq "127.0.0.1:$legacyPort") {
+            Invoke-Tailscale "serve --tcp=$legacyPort off" | Out-Null
+        }
         $after = Get-ServeConfig
         if ($after.TCP."$Port") { throw "TCP $Port is still configured." }
+        $afterLegacy = $after.TCP."$legacyPort"
+        if ($afterLegacy -and $afterLegacy.TCPForward -eq "127.0.0.1:$legacyPort") {
+            throw "TCP $legacyPort is still configured."
+        }
         $protected = @(Get-ProtectedRules $before) -join '|'
         if ($protected -cne (@(Get-ProtectedRules $after) -join '|')) {
             throw 'Serve/Funnel rules for 443 or 8443 differ between the before and after snapshots.'

@@ -42,14 +42,14 @@ test('mutating requests validate the origin against the incoming Host and protoc
     res.resume();
     return res.statusCode;
   }
-  for (const host of ['100.93.55.50:4173', 'win:4173', 'win.tailbf14fe.ts.net:4173', 'localhost:4173', '127.0.0.1:4173']) {
+  for (const host of ['100.93.55.50:4178', 'win:4178', 'win.tailbf14fe.ts.net:4178', 'localhost:4178', '127.0.0.1:4178']) {
     assert.equal(await configure({ Host: host, Origin: 'http://' + host }), 200, host);
   }
-  const forwarded = { Host: 'win:4173', 'X-Forwarded-Proto': 'https' };
-  assert.equal(await configure({ ...forwarded, Origin: 'https://win:4173' }), 200);
-  assert.equal(await configure({ ...forwarded, Origin: 'http://win:4173' }), 403);
-  for (const origin of ['http://evil.example', 'http://win:4174', 'https://win:4173', 'null', '']) {
-    assert.equal(await configure({ Host: 'win:4173', Origin: origin }), 403, origin);
+  const forwarded = { Host: 'win:4178', 'X-Forwarded-Proto': 'https' };
+  assert.equal(await configure({ ...forwarded, Origin: 'https://win:4178' }), 200);
+  assert.equal(await configure({ ...forwarded, Origin: 'http://win:4178' }), 403);
+  for (const origin of ['http://evil.example', 'http://win:4179', 'https://win:4178', 'null', '']) {
+    assert.equal(await configure({ Host: 'win:4178', Origin: origin }), 403, origin);
   }
 });
 
@@ -57,7 +57,7 @@ test('standalone server uses HOST and accepts a CLI port override', async t => {
   // Run the actual entry point against an isolated installation, never the operator's fleet/state.
   const dir=mkdtempSync(join(tmpdir(),'wimap-launch-test-'));
   for(const path of ['server.js','package.json','src','configs','examples'])cpSync(new URL('../'+path,import.meta.url),join(dir,path),{recursive:true});
-  symlinkSync(fileURLToPath(new URL('../node_modules',import.meta.url)),join(dir,'node_modules'),'junction');
+  symlinkSync(fileURLToPath(new URL('../node_modules',import.meta.url)),join(dir,'node_modules'),process.platform==='win32'?'junction':'dir');
   const fleetPath=join(dir,'configs','fleet.json'), fleet=JSON.parse(readFileSync(fleetPath,'utf8'));
   const probes=[];
   for(const d of fleet.devices) {
@@ -82,12 +82,52 @@ test('standalone server uses HOST and accepts a CLI port override', async t => {
   assert.deepEqual(await (await fetch(match[0] + '/healthz')).json(), { ok: true, port: Number(match[1]), pid: child.pid });
 });
 
+test('standalone server exits promptly on EADDRINUSE without waiting on orphan probes', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wimap-eaddrinuse-test-'));
+  for (const path of ['server.js', 'package.json', 'src', 'configs', 'examples']) {
+    cpSync(new URL('../' + path, import.meta.url), join(dir, path), { recursive: true });
+  }
+  symlinkSync(fileURLToPath(new URL('../node_modules', import.meta.url)), join(dir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+  const fleetPath = join(dir, 'configs', 'fleet.json');
+  const fleet = JSON.parse(readFileSync(fleetPath, 'utf8'));
+  fleet.devices.forEach((d, i) => Object.assign(d, { ip: '192.0.2.' + (i + 1), username: 'test', agent_port: 8765 }));
+  writeFileSync(fleetPath, JSON.stringify(fleet));
+  const blocker = createServer((req, res) => res.end());
+  blocker.listen(0, '127.0.0.1');
+  await once(blocker, 'listening');
+  let child = null;
+  t.after(async () => {
+    if (child && child.exitCode === null) { child.kill(); await once(child, 'exit'); }
+    await new Promise(resolve => { blocker.close(resolve); blocker.closeAllConnections?.(); });
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const started = Date.now();
+  child = spawn(process.execPath, [join(dir, 'server.js'), '--port=' + blocker.address().port], {
+    env: { ...process.env, HOST: '127.0.0.1' }, stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const [code] = await once(child, 'exit');
+  const elapsed = Date.now() - started;
+  assert.equal(code, 1, 'expected exit code 1 on EADDRINUSE: ' + stderr);
+  assert.match(stderr, /EADDRINUSE/);
+  assert.ok(elapsed < 4000, 'expected fast exit on EADDRINUSE, took ' + elapsed + 'ms');
+});
+
 test('the launcher parses in Windows PowerShell', { skip: process.platform !== 'win32' }, () => {
   const script = fileURLToPath(new URL('../scripts/acquire-ctl.ps1', import.meta.url));
   const check = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
     '$e=$null; [void][Management.Automation.Language.Parser]::ParseFile($env:LAUNCHER_SCRIPT,[ref]$null,[ref]$e); if($e){$e; exit 1}'],
   { env: { ...process.env, LAUNCHER_SCRIPT: script }, encoding: 'utf8' });
   assert.equal(check.status, 0, check.error?.message ?? check.stdout + check.stderr);
+});
+
+test('the macOS/POSIX launcher scripts parse in bash', { skip: process.platform === 'win32' }, () => {
+  for (const rel of ['../scripts/acquire-ctl.sh', '../Start-Acquire-Mac.command', '../Stop-Acquire-Mac.command']) {
+    const script = fileURLToPath(new URL(rel, import.meta.url));
+    const check = spawnSync('/bin/bash', ['-n', script], { encoding: 'utf8' });
+    assert.equal(check.status, 0, rel + ': ' + (check.error?.message ?? check.stdout + check.stderr));
+  }
 });
 
 test('UI assets, plan import, acquisition commands and manifest through the HTTP entry point', async t => {
