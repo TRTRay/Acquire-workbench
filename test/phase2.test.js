@@ -18,7 +18,33 @@ import { createWorkbenchServer } from '../server.js';
 
 const read = path => JSON.parse(readFileSync(path,'utf8'));
 const fleet = loadFleet(new URL('../configs/fleet.json',import.meta.url));
-const profile = read(new URL('../configs/profiles/real-1tx2rx-1000hz-10s.json',import.meta.url));
+const profile = {
+  schema_version: 1,
+  profile_id: 'real-1tx2rx-1000hz-10s',
+  mode: 'real',
+  experiment_batch: '2025-04-06',
+  task: 'tracking',
+  scenario: 'BL55_B122',
+  index_range: [1, 60],
+  modal: ['wifi'],
+  wifi: {
+    channel: 64,
+    bandwidth: 'HT20',
+    tx_rate_hex: '0x4101',
+    sample_rate_hz: 1000,
+    duration_s: 10,
+    packet_length: 100,
+    inject_mode: 1,
+    pre_roll_ms: 200,
+    post_roll_ms: 300,
+    tx_node: 'wifi-8',
+    rx_nodes: ['wifi-13', 'wifi-14'],
+    rx_aliases: { 'wifi-13': 'rx1', 'wifi-14': 'rx2' },
+    tx_position: [8.5, 9.96, 0.8],
+    rx_positions: { rx1: [5.3, 11.56, 0.8], rx2: [5.3, 8.36, 0.8] }
+  },
+  analysis: { stall_zero_seconds: 2.5, min_packet_yield_ratio: 0.95, max_rx_imbalance_ratio: 0.35 }
+};
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 function temp(t) {
   const dir=mkdtempSync(join(tmpdir(),'wimap-p2-'));

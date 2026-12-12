@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "profile_id": "real-1tx2rx-1000hz-10s",
+  "profile_id": "261210",
   "mode": "real",
-  "experiment_batch": "2025-04-06",
+  "experiment_batch": "2026-12-10",
   "task": "tracking",
   "scenario": "BL55_B122",
   "index_range": [
@@ -17,7 +17,7 @@
     "bandwidth": "HT20",
     "tx_rate_hex": "0x4101",
     "sample_rate_hz": 1000,
-    "duration_s": 10,
+    "duration_s": 40,
     "packet_length": 100,
     "inject_mode": 1,
     "pre_roll_ms": 200,
