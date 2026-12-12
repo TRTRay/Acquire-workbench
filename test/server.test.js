@@ -123,11 +123,49 @@ test('the launcher parses in Windows PowerShell', { skip: process.platform !== '
 });
 
 test('the macOS/POSIX launcher scripts parse in bash', { skip: process.platform === 'win32' }, () => {
-  for (const rel of ['../scripts/acquire-ctl.sh', '../Start-Acquire-Mac.command', '../Stop-Acquire-Mac.command']) {
+  for (const rel of ['../scripts/acquire-ctl.sh', '../acquire']) {
     const script = fileURLToPath(new URL(rel, import.meta.url));
     const check = spawnSync('/bin/bash', ['-n', script], { encoding: 'utf8' });
     assert.equal(check.status, 0, rel + ': ' + (check.error?.message ?? check.stdout + check.stderr));
   }
+});
+
+test('acquire script restarts previous instance cleanly and stops on demand', { skip: process.platform === 'win32' }, async t => {
+  const probe = createServer((req, res) => res.end());
+  probe.listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+
+  const ctlDir = mkdtempSync(join(tmpdir(), 'wimap-acquire-ctl-test-'));
+  const acquirePath = fileURLToPath(new URL('../acquire', import.meta.url));
+  const env = { ...process.env, WIMAP_CTL_DIR: join(ctlDir, 'state'), WIMAP_LOG_DIR: join(ctlDir, 'logs') };
+  delete env.PORT;
+  delete env.WIMAP_PORT;
+  t.after(() => {
+    spawnSync(acquirePath, ['stop', '--port', String(port)], { env, encoding: 'utf8' });
+    rmSync(ctlDir, { recursive: true, force: true });
+  });
+
+  const first = spawnSync(acquirePath, ['--port', String(port)], { env, encoding: 'utf8' });
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  const h1 = await (await fetch('http://127.0.0.1:' + port + '/healthz')).json();
+  assert.equal(h1.ok, true);
+  assert.equal(h1.port, port);
+  assert.ok(h1.pid > 0);
+
+  const second = spawnSync(acquirePath, ['--port', String(port)], { env, encoding: 'utf8' });
+  assert.equal(second.status, 0, second.stdout + second.stderr);
+  const h2 = await (await fetch('http://127.0.0.1:' + port + '/healthz')).json();
+  assert.equal(h2.ok, true);
+  assert.equal(h2.port, port);
+  assert.notEqual(h2.pid, h1.pid);
+  assert.throws(() => process.kill(h1.pid, 0), /ESRCH/);
+
+  const stopped = spawnSync(acquirePath, ['stop', '--port', String(port)], { env, encoding: 'utf8' });
+  assert.equal(stopped.status, 0, stopped.stdout + stopped.stderr);
+  assert.throws(() => process.kill(h2.pid, 0), /ESRCH/);
+  await assert.rejects(() => fetch('http://127.0.0.1:' + port + '/healthz'));
 });
 
 test('UI assets, plan import, acquisition commands and manifest through the HTTP entry point', async t => {

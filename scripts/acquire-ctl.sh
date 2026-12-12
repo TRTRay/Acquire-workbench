@@ -3,18 +3,34 @@ set -euo pipefail
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 
-ACTION="${1:-}"
-if [ -z "$ACTION" ]; then
-  echo "Usage: $0 <start|stop|status> [--open] [--port <port>]" >&2
-  exit 1
+ACTION="start"
+if [ "$#" -gt 0 ]; then
+  case "$1" in
+    start|restart|stop|status|logs)
+      ACTION="$1"
+      shift
+      ;;
+    --*|-*)
+      ACTION="start"
+      ;;
+    *)
+      echo "Usage: $0 [start|stop|status|logs] [--open] [--port <port>] [-f|--follow]" >&2
+      exit 1
+      ;;
+  esac
 fi
-shift || true
+
+if [ "$ACTION" = "restart" ]; then
+  ACTION="start"
+fi
 
 OPEN_BROWSER=0
+FOLLOW_LOGS=0
 PORT_ARG=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --open) OPEN_BROWSER=1 ;;
+    -f|--follow) FOLLOW_LOGS=1 ;;
     --port)
       shift || true
       PORT_ARG="${1:-}"
@@ -101,10 +117,13 @@ is_owned_pid() {
   esac
 }
 
-list_owned_pids() {
+list_owned_pids_for_port() {
+  local target_port="$1"
   ps -u "$(id -u)" -o pid=,command= 2>/dev/null | while read -r p cmd; do
     case "$cmd" in
-      *"$REPO_DIR/server.js --port "*) echo "$p" ;;
+      *"$REPO_DIR/server.js --port $target_port"|*"$REPO_DIR/server.js --port $target_port "*)
+        echo "$p"
+        ;;
     esac
   done
 }
@@ -156,7 +175,7 @@ rotate_log() {
 
 stop_pid() {
   local pid="$1"
-  is_owned_pid "$pid" || return 0
+  is_owned_pid "$pid" || return 1
   kill -TERM "$pid" 2>/dev/null || true
   local i=0
   while [ "$i" -lt 25 ]; do
@@ -175,6 +194,7 @@ stop_pid() {
     sleep 0.1
     i=$((i + 1))
   done
+  return 0
 }
 
 open_url() {
@@ -194,39 +214,38 @@ start_service() {
   rotate_log "$OUT_LOG"
   rotate_log "$ERR_LOG"
 
-  local existing_pid existing_port json stray listener child_pid
+  local existing_pid stray stopped_pids listener child_pid json i
+  stopped_pids=""
   existing_pid="$(read_pid_file)"
-  existing_port="$PORT"
-  if [ "$PORT_EXPLICIT" -eq 0 ] && [ -f "$PORT_FILE" ]; then
-    local saved_port
-    saved_port="$(tr -d '[:space:]' < "$PORT_FILE" || true)"
-    if [ -n "$saved_port" ]; then
-      existing_port="$saved_port"
-    fi
-  fi
-  if [ -n "$existing_pid" ] && is_owned_pid "$existing_pid"; then
-    json="$(health_json "$existing_port")"
-    if health_matches "$json" "$existing_port" "$existing_pid"; then
-      echo "Service = running (reusing existing instance)"
-      echo "Node PID = $existing_pid"
-      echo "Local /healthz = 200 OK $json"
-      echo "URL = http://127.0.0.1:${existing_port}/"
-      echo "Logs = $LOG_DIR"
-      open_url "http://127.0.0.1:${existing_port}/"
-      return 0
-    fi
-    stop_pid "$existing_pid"
+  if [ -n "$existing_pid" ] && stop_pid "$existing_pid"; then
+    stopped_pids="$existing_pid"
   fi
 
-  for stray in $(list_owned_pids); do
-    stop_pid "$stray"
+  for stray in $(list_owned_pids_for_port "$PORT"); do
+    if stop_pid "$stray"; then
+      stopped_pids="${stopped_pids:+$stopped_pids }$stray"
+    fi
   done
+
+  rm -f "$PID_FILE" "$PORT_FILE"
+
+  if [ -n "$stopped_pids" ]; then
+    i=0
+    while [ "$i" -lt 15 ]; do
+      listener="$(port_listener "$PORT")"
+      if [ -z "$listener" ]; then
+        break
+      fi
+      sleep 0.2
+      i=$((i + 1))
+    done
+  fi
 
   listener="$(port_listener "$PORT")"
   if [ -n "$listener" ]; then
     echo "Port $PORT is already in use on 127.0.0.1:" >&2
     echo "$listener" >&2
-    echo "Retry with another port, e.g.: PORT=4179 npm run up" >&2
+    echo "Retry with another port, e.g.: PORT=4179 ./acquire" >&2
     exit 1
   fi
 
@@ -238,7 +257,7 @@ start_service() {
   echo "$PORT" > "$PORT_FILE"
 
   child_pid="$(read_pid_file)"
-  local i=0
+  i=0
   while [ "$i" -lt 60 ]; do
     if ! is_pid_alive "$child_pid"; then
       echo "WiMap-Acquire failed to stay running on port $PORT." >&2
@@ -250,10 +269,10 @@ start_service() {
     fi
     json="$(health_json "$PORT")"
     if health_matches "$json" "$PORT" "$child_pid"; then
-      echo "Service = running"
-      echo "Node PID = $child_pid"
-      echo "Local /healthz = 200 OK $json"
-      echo "URL = http://127.0.0.1:${PORT}/"
+      if [ -n "$stopped_pids" ]; then
+        echo "Stopped previous WiMap-Acquire (PID $stopped_pids)."
+      fi
+      echo "Started WiMap-Acquire (PID $child_pid) -> http://127.0.0.1:${PORT}/"
       echo "Logs = $LOG_DIR"
       open_url "http://127.0.0.1:${PORT}/"
       return 0
@@ -266,22 +285,36 @@ start_service() {
   if [ -f "$ERR_LOG" ]; then
     tail -n 20 "$ERR_LOG" >&2 || true
   fi
-  stop_pid "$child_pid"
+  stop_pid "$child_pid" || true
   rm -f "$PID_FILE" "$PORT_FILE"
   exit 1
 }
 
 stop_service() {
-  local pid stray
+  local pid active_port saved_port stray stopped_pids
+  stopped_pids=""
   pid="$(read_pid_file)"
-  if [ -n "$pid" ]; then
-    stop_pid "$pid"
+  active_port="$PORT"
+  if [ "$PORT_EXPLICIT" -eq 0 ] && [ -f "$PORT_FILE" ]; then
+    saved_port="$(tr -d '[:space:]' < "$PORT_FILE" || true)"
+    if [ -n "$saved_port" ]; then
+      active_port="$saved_port"
+    fi
   fi
-  for stray in $(list_owned_pids); do
-    stop_pid "$stray"
+  if [ -n "$pid" ] && stop_pid "$pid"; then
+    stopped_pids="$pid"
+  fi
+  for stray in $(list_owned_pids_for_port "$active_port"); do
+    if stop_pid "$stray"; then
+      stopped_pids="${stopped_pids:+$stopped_pids }$stray"
+    fi
   done
   rm -f "$PID_FILE" "$PORT_FILE"
-  echo "Stopped WiMap-Acquire."
+  if [ -n "$stopped_pids" ]; then
+    echo "Stopped WiMap-Acquire (PID $stopped_pids)."
+  else
+    echo "WiMap-Acquire is not running."
+  fi
 }
 
 status_service() {
@@ -321,12 +354,29 @@ status_service() {
   fi
 }
 
+logs_service() {
+  if [ "$FOLLOW_LOGS" -eq 1 ]; then
+    mkdir -p "$LOG_DIR"
+    touch "$OUT_LOG" "$ERR_LOG"
+    exec tail -n 40 -f "$OUT_LOG" "$ERR_LOG"
+  fi
+  if [ ! -f "$OUT_LOG" ] && [ ! -f "$ERR_LOG" ]; then
+    echo "No logs yet at $LOG_DIR."
+    return 0
+  fi
+  if [ -f "$OUT_LOG" ]; then
+    echo "=== $OUT_LOG ==="
+    tail -n 40 "$OUT_LOG" || true
+  fi
+  if [ -f "$ERR_LOG" ]; then
+    echo "=== $ERR_LOG ==="
+    tail -n 40 "$ERR_LOG" || true
+  fi
+}
+
 case "$ACTION" in
   start) start_service ;;
   stop) stop_service ;;
   status) status_service ;;
-  *)
-    echo "Usage: $0 <start|stop|status> [--open] [--port <port>]" >&2
-    exit 1
-    ;;
+  logs) logs_service ;;
 esac

@@ -2,9 +2,22 @@
 
 WiMap 无线感知实验的多设备采集工作台。浏览器可以编辑实验方案、控制设备并预览原始文件清单，采集后的清洗和对齐由下游工具完成。
 
-## 安装与一键启动
+## 安装与启动
 
 Windows 与 macOS 均需要 Node.js 22 或更高版本，首次克隆或更新依赖后在仓库根目录执行 `npm ci`。默认服务端口统一为 **`4178`**。
+
+### macOS 本地运行（开发与调试）
+
+macOS 端以本机回环后台服务方式运行于 [http://127.0.0.1:4178/](http://127.0.0.1:4178/)，不占用当前终端，也不接管 Tailscale Serve 转发。
+
+| 命令 | 作用 |
+| --- | --- |
+| `./acquire`（或 `npm run up`） | 后台启动服务；若已在运行，自动结束旧进程后重启 |
+| `./acquire stop`（或 `npm run down`） | 停止后台服务 |
+| `./acquire status`（或 `npm run status`） | 查看运行状态与 `/healthz` |
+| `./acquire logs`（加 `-f` 实时跟踪） | 查看最近日志（位于 `~/Library/Logs/WiMap-Acquire`） |
+
+可通过 `PORT` 覆盖端口（如 `PORT=4179 ./acquire`）。通过 USB 网卡直连隔离实验交换机（如 `192.168.0.0/24`）时，建议在系统网络设置中将有线网口的 **路由器（Router）留空**，避免断开 Wi-Fi 时生成无效默认路由影响外网访问。
 
 ### Windows 一键启动，Mac 通过 Tailscale 访问
 
@@ -15,14 +28,6 @@ Windows 需安装并登录 Tailscale。
 3. 在 Windows 运行 `npm run status` 查看计划任务、Node PID、本地健康检查、转发规则和访问地址。双击 `Stop-Acquire.cmd` 或运行 `npm run down` 即可停止服务、注销计划任务并关闭 TCP `4178` 转发。停止时会比对 `443` 和 `8443` 的 Serve/Funnel 配置。
 
 启动器为当前用户注册隐藏的登录任务 `WiMap-Acquire-Controller` 并立即运行。Node 只监听 Windows 回环地址，Tailscale Serve 为 tailnet 提供 TCP `4178` 转发。监督进程在 Node 退出或连续三次健康检查失败后重启子进程，重试间隔最长 30 秒，并每 15 秒校验 Tailscale 转发规则。日志位于 `%LOCALAPPDATA%\WiMap-Acquire\logs`。服务重启会清空内存中的采集状态。
-
-### macOS 本地直连启动
-
-macOS 端默认以本机回环直连方式运行（不接管 Tailscale Serve 转发）。
-
-1. 双击仓库根目录的 `Start-Acquire-Mac.command`（自动打开浏览器），或在终端运行 `npm run up`。停止可双击 `Stop-Acquire-Mac.command` 或运行 `npm run down`，查看状态运行 `npm run status`。
-2. 本机访问 [http://127.0.0.1:4178/](http://127.0.0.1:4178/)；如需临时改端口，可通过 `PORT` 或 `WIMAP_PORT` 环境变量覆盖（如 `PORT=4179 npm run up`）。日志位于 `~/Library/Logs/WiMap-Acquire`。
-3. 通过 USB 有线网卡直连隔离实验交换机（如 `192.168.0.0/24`）时，建议在系统网络设置中将有线网口的 **路由器（Router）留空**，避免断开 Wi-Fi 时生成无效默认路由影响外网访问。
 
 ## 手动运行
 
