@@ -1,4 +1,4 @@
-const defaults = { stall_zero_seconds: 2.5, min_packet_yield_ratio: 0.95, max_rx_imbalance_ratio: 0.35 };
+const defaults = { stall_zero_seconds: 2.5, min_packet_yield_ratio: 0.95, max_rx_imbalance_ratio: 0.35, min_antenna_snr_db: 15, min_usable_antennas: 2 };
 export const stallThreshold = (seconds, hz) => Math.max(seconds, 4096 / (215 * hz) + 1);
 
 export function zeroIntervals(buckets, start, end) {
@@ -48,6 +48,19 @@ export function analyzeRun(input) {
       const deviation = median ? Math.abs(r.packet_count - median) / median : r.packet_count ? Infinity : 0;
       if (deviation > config.max_rx_imbalance_ratio) add('rx_imbalance', id(r), 'Packet count differs from RX median',
         { median, packet_count: r.packet_count }, 'warning');
+    }
+  }
+  for (const r of receivers) {
+    if (r.antenna_snr && Number.isFinite(r.antenna_snr.usable_count)) {
+      const minUsable = r.antenna_snr.min_usable_antennas ?? config.min_usable_antennas ?? 2;
+      if (r.antenna_snr.usable_count < minUsable) {
+        add('low_antenna_snr', id(r), 'Usable antennas below ' + minUsable, {
+          usable_count: r.antenna_snr.usable_count,
+          min_usable_antennas: minUsable,
+          threshold_db: r.antenna_snr.threshold_db ?? config.min_antenna_snr_db,
+          antennas: r.antenna_snr.antennas
+        });
+      }
     }
   }
   const verdict = reasons.some(r => r.severity === 'error') ? 'invalid' : 'valid';

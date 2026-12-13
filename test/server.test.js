@@ -171,7 +171,7 @@ test('acquire script restarts previous instance cleanly and stops on demand', { 
 test('UI assets, plan import, acquisition commands and manifest through the HTTP entry point', async t => {
   const server = await listen(t);
   const request = (path, opts) => fetch('http://127.0.0.1:' + server.address().port + path, opts);
-  for (const path of ['/', '/styles.css', '/app.js','/ui.js','/topology.js','/editor.js','/favicon.svg']) {
+  for (const path of ['/', '/styles.css', '/app.js','/ui.js','/topology.js','/editor.js','/configs.js','/console.js','/favicon.svg']) {
     const r = await request(path);
     assert.equal(r.status, 200);
     assert.ok((await r.text()).length > 0);

@@ -138,9 +138,10 @@ export function validateProfile(input, fleet) {
       !/^0x[0-9a-f]{1,8}$/i.test(w.tx_rate_hex) || !Number.isInteger(w.packet_length) || w.packet_length < 1 ||
       w.packet_length > 2304 || ![0,1].includes(w.inject_mode) ||
       ![w.pre_roll_ms,w.post_roll_ms].every(n => Number.isInteger(n) && n >= 0 && n < 2 ** 31)) throw new InputError('Invalid WiFi settings');
-  p.analysis = { stall_zero_seconds: 2.5, min_packet_yield_ratio: 0.95, max_rx_imbalance_ratio: 0.35, ...p.analysis };
+  p.analysis = { stall_zero_seconds: 2.5, min_packet_yield_ratio: 0.95, max_rx_imbalance_ratio: 0.35, min_antenna_snr_db: 15, ...p.analysis };
   if (!Number.isFinite(p.analysis.stall_zero_seconds) || p.analysis.stall_zero_seconds <= 0 ||
-      ![p.analysis.min_packet_yield_ratio, p.analysis.max_rx_imbalance_ratio].every(n => Number.isFinite(n) && n >= 0 && n <= 1)) {
+      ![p.analysis.min_packet_yield_ratio, p.analysis.max_rx_imbalance_ratio].every(n => Number.isFinite(n) && n >= 0 && n <= 1) ||
+      !Number.isFinite(p.analysis.min_antenna_snr_db) || p.analysis.min_antenna_snr_db < 0 || p.analysis.min_antenna_snr_db > 60) {
     throw new InputError('Invalid analysis thresholds');
   }
   return p;

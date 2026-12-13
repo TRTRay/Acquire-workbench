@@ -11,6 +11,7 @@ import { loadScenario } from './scenario.js';
 import { AtomJsonStore } from './store.js';
 import { deployFleet, emergencyCleanupRemote } from './ssh-ops.js';
 import { InputError } from './plan.js';
+import { analyzeDatSnr, DEFAULT_MIN_ANTENNA_SNR_DB, MIN_USABLE_ANTENNAS } from './snr.js';
 
 const configRoot = fileURLToPath(new URL('../configs/', import.meta.url));
 const conflict = message => new InputError(message, 409);
@@ -19,10 +20,24 @@ const sampleName = index => 'sample-' + String(index).padStart(3, '0');
 const sameTask = (a,b) => a.experiment_batch === b.experiment_batch && a.task === b.task;
 const maskDevice = ({ password, ...device }) => device;
 const elapsed = (run, hz, count) => Math.min(count, Math.max(0, Math.floor((performance.now() - run.txStart) * hz / 1000)));
+function emptyAntennaSnr(threshold_db = DEFAULT_MIN_ANTENNA_SNR_DB, min_usable_antennas = MIN_USABLE_ANTENNAS) {
+  return {
+    threshold_db,
+    min_usable_antennas,
+    frames_total: 0,
+    frames_valid: 0,
+    invalid_perm_frames: 0,
+    nrx: 3,
+    usable_count: 0,
+    antennas: ['A', 'B', 'C'].map((label, i) => ({
+      index: i + 1, label, snr_db: null, p10_db: null, mean_db: null, usable: false
+    }))
+  };
+}
 
 // Demo uses the same sequencing, queue and manifest path as a hardware profile.
 class DemoAgent {
-  constructor(device) { this.device = device; }
+  constructor(device, rxIndex = 0) { this.device = device; this.rxIndex = rxIndex; }
   async setup(c) { return { verified_nic: { ...c, iface: c.role === 'tx' ? 'mon0' : 'wlan0', width: c.bandwidth,
     frequency_mhz: c.channel === 14 ? 2484 : c.channel <= 13 ? 2407 + 5*c.channel : 5000 + 5*c.channel } }; }
   async preflight() { return { ok: true }; }
@@ -33,15 +48,40 @@ class DemoAgent {
   }
   async logs() { return { lines: [] }; }
   async abort() { this.run = null; return { aborted: true }; }
-  async stop({ elapsed_ms } = {}) {
+  async stop({ elapsed_ms, min_antenna_snr_db } = {}) {
     const r = this.run; this.run = null;
     if (this.device.role === 'tx') return { exit_code: 0, simulated: true };
     const ms = Math.min(r.duration_s*1000,elapsed_ms ?? r.duration_s*1000);
     const count = Math.min(r.count,Math.round(ms*r.hz/1000));
     const buckets = Array.from({ length: Math.ceil(ms/500) }, (_,i) => ({
       t_ms: i*500, packets: Math.round(Math.min(count,(i+1)*r.hz/2)) - Math.round(Math.min(count,i*r.hz/2)), bytes: 0 }));
+    const threshold_db = Number.isFinite(min_antenna_snr_db) ? min_antenna_snr_db : DEFAULT_MIN_ANTENNA_SNR_DB;
+    const baseSnrs = this.rxIndex === 0 ? [9.4, 21.8, 26.3] : [19.6, 24.5, 22.1];
+    const antenna_snr = count > 0 ? (() => {
+      const antennas = ['A', 'B', 'C'].map((label, i) => {
+        const snr_db = baseSnrs[i];
+        return {
+          index: i + 1,
+          label,
+          snr_db,
+          p10_db: Math.round((snr_db - 1.2) * 100) / 100,
+          mean_db: Math.round((snr_db - 0.1) * 100) / 100,
+          usable: snr_db >= threshold_db
+        };
+      });
+      return {
+        threshold_db,
+        min_usable_antennas: MIN_USABLE_ANTENNAS,
+        frames_total: count,
+        frames_valid: count,
+        invalid_perm_frames: 0,
+        nrx: 3,
+        usable_count: antennas.filter(a => a.usable).length,
+        antennas
+      };
+    })() : emptyAntennaSnr(threshold_db);
     return { exit_code: 0, simulated: true, sha256_ok: true, bytes_received: count * 215, packet_count: count,
-      truncated_tail_bytes: 0, timeline_buckets: buckets, tx_window_ms: [0,ms] };
+      truncated_tail_bytes: 0, timeline_buckets: buckets, tx_window_ms: [0,ms], antenna_snr };
   }
 }
 
@@ -113,7 +153,7 @@ export class Acquisition {
     b.nodes = [p.wifi.tx_node,...p.wifi.rx_nodes].map((id,i) => {
       const d = resolveDevice(this.fleet.devices.find(d => d.id === id),this.fleet.defaults);
       const device = { ...d, role: i === 0 ? 'tx' : 'rx', node: id };
-      return { device, adapter: p.mode === 'mock' ? new DemoAgent(device) : this.makeAdapter(device),
+      return { device, adapter: p.mode === 'mock' ? new DemoAgent(device, i - 1) : this.makeAdapter(device),
         status: 'unknown', online: null, detail: '' };
     });
   }
@@ -367,6 +407,7 @@ export class Acquisition {
           catch (e) { if (!/Unknown run/i.test(e.message)) throw e; a = { aborted: true }; }
         } else {
           a = await node.adapter.stop({ id: run.id, analyzeIntegrity: true,
+            min_antenna_snr_db: b.plan.analysis.min_antenna_snr_db,
             ...(b.mode === 'mock' && run.userAbort && {elapsed_ms:Math.max(0,run.txEnd-run.txStart)}) });
         }
       } catch (e) {
@@ -392,6 +433,15 @@ export class Acquisition {
       const [tx,...rx] = artifacts;
       tx.started_at = new Date(run.txWallStart).toISOString();
       tx.stopped_at = new Date(run.txWallStart + run.txEnd - run.txStart).toISOString();
+      const threshold_db = b.plan.analysis.min_antenna_snr_db ?? DEFAULT_MIN_ANTENNA_SNR_DB;
+      await Promise.all(rx.map(async a => {
+        if (a.antenna_snr || !a.path) return;
+        try {
+          a.antenna_snr = await analyzeDatSnr(a.path, { threshold_db });
+        } catch {
+          a.antenna_snr = emptyAntennaSnr(threshold_db);
+        }
+      }));
       const auto_report = analyzeRun({ expected_count: run.count, sample_rate_hz: run.hz, duration_s: run.duration_s,
         aborted: run.userAbort, analysis_config: b.plan.analysis, tx_result: { ...tx, exit_code: run.txExit ?? (run.userAbort ? tx.exit_code : null) }, rx_results: rx });
       for (const a of rx) if (a.path) a.path = join(run.directory,basename(a.path));
@@ -551,7 +601,8 @@ export class Acquisition {
         rx_yields:r.artifacts.filter(a => a.role === 'rx').map((a,i) => {
           const id = a.node_id ?? a.device_id;
           return {node_id:id, rx_alias:names[id] ?? 'rx'+(i+1), packet_count:a.packet_count ?? null,
-            expected_count:expected, yield_ratio:expected && Number.isFinite(a.packet_count) ? a.packet_count/expected : null};
+            expected_count:expected, yield_ratio:expected && Number.isFinite(a.packet_count) ? a.packet_count/expected : null,
+            antenna_snr:a.antenna_snr ?? null};
         }), note:r.manual_override?.note, summary:r.auto_report?.summary, reasons:r.auto_report?.reasons };
     });
     if (this.selected === null) return {
@@ -595,7 +646,8 @@ export class Acquisition {
         return { ...maskDevice(n.device), online:n.online, status:n.status, detail:n.detail, rx_alias:alias,
           position:(tx ? w.tx_position : w.rx_positions?.[alias]) ?? n.device.position,
           last_sample:result ? { sample_index:recent.sample_index, sample_key:recent.sample_key, packet_count:result.packet_count,
-            expected_count:result.expected_count, yield_ratio:result.yield_ratio, verdict:recent.verdict } : null,
+            expected_count:result.expected_count, yield_ratio:result.yield_ratio, verdict:recent.verdict,
+            ...(tx ? {} : { antenna_snr: result.antenna_snr ?? null }) } : null,
           nic:n.nic, agent_version:n.health?.agent_version, live:this.live(n) };
       }),
       active: b.active ? { id:b.active.id, sample_index:b.active.sample_index, attempt:b.active.attempt, started_at:b.active.started_at } : null,

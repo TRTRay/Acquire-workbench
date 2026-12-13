@@ -35,7 +35,7 @@ function freshProfile(fleet,profiles) {
       rx_positions:Object.fromEntries(rx.flatMap((d,i)=>d.position?[['rx'+(i+1),d.position]]:[])),
       channel:64,bandwidth:'HT20',sample_rate_hz:1000,duration_s:10,tx_rate_hex:'0x4101',packet_length:100,
       inject_mode:1,pre_roll_ms:200,post_roll_ms:300},
-    analysis:{stall_zero_seconds:2.5,min_packet_yield_ratio:.95,max_rx_imbalance_ratio:.35}};
+    analysis:{stall_zero_seconds:2.5,min_packet_yield_ratio:.95,max_rx_imbalance_ratio:.35,min_antenna_snr_db:15}};
 }
 function writePath(draft,path,value) {
   let obj=draft;
@@ -302,7 +302,7 @@ function profileForm(p,fleet,scenarios) {
     '<div>'+btn('defaults','填入设备默认坐标')+'</div>',...rows,
     `<div><button data-edit="add-rx" ${available?'':'disabled'}>+ 添加 RX</button></div>`,
     label('批量导入 RX 坐标（N; x,y,z; x,y,z）','<input id="compact-rx" placeholder="2; 5.3,11.56,0.8; 5.3,8.36,0.8">')+'<div>'+btn('compact','应用坐标')+'</div>')+
-    section('初步分析阈值',grid(...[['最低收包率','min_packet_yield_ratio'],['断流阈值 · s','stall_zero_seconds'],['最大 RX 不平衡率','max_rx_imbalance_ratio']].map(([text,k])=>field(text,['analysis',k],analysis[k],'number'))))+
+    section('初步分析阈值',grid(...[['最低收包率','min_packet_yield_ratio'],['断流阈值 · s','stall_zero_seconds'],['最大 RX 不平衡率','max_rx_imbalance_ratio'],['天线可用 SNR 阈值 · dB','min_antenna_snr_db']].map(([text,k])=>field(text,['analysis',k],analysis[k],'number'))))+
     section('协同模态元数据','<div class="checks">'+modalities+'</div>',
       modal.includes('mmv')?coords('mmv 坐标',['mmv','position'],p.mmv?.position)+field('mmv 轨迹采样率 · Hz',['mmv','trace_sample_rate'],p.mmv?.trace_sample_rate,'number'):'',
       modal.includes('robot')?grid(field('robot 速度 · m/s',['robot','velocity'],p.robot?.velocity,'number'),field('robot 采样率 · Hz',['robot','sample_rate'],p.robot?.sample_rate,'number')):'',

@@ -342,6 +342,17 @@ button.danger { color:white; }
 .quality-block { border-top:1px solid var(--line); margin-top:12px; padding-top:10px; }
 .quality-block h3 { margin:0 0 8px; font-size:.78rem; color:var(--muted); }
 .reason-chips { margin:0 0 12px; }
+.snr-block { margin-top:10px; padding-top:9px; border-top:1px solid var(--line); min-width:0; }
+.snr-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; margin-bottom:6px; color:var(--muted); font:.72rem var(--mono); }
+.snr-pills { display:flex; flex-wrap:wrap; align-items:center; gap:5px; max-width:100%; }
+.ant-pill { display:inline-flex; align-items:center; border-radius:4px; padding:2px 6px; font:600 .7rem/1.4 var(--mono); white-space:nowrap; max-width:100%; }
+.ant-pill.ok { background:#e1f2e7; color:#206240; }
+.ant-pill.bad { background:#fff0dc; color:#963f20; }
+.snr-meta { color:var(--muted); font:.7rem var(--mono); }
+.snr-compact { display:inline-flex; flex-wrap:wrap; align-items:center; gap:3px; vertical-align:middle; }
+.snr-compact .ant-pill { padding:1px 4px; font-size:.66rem; }
+.yield-item { margin-bottom:4px; }
+.yield-item .snr-pills { margin:2px 0 4px; }
 @media(min-width:701px) {
   .tx-node { display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); column-gap:26px; align-items:center; }
   .tx-node .node-head { grid-area:1/1; }

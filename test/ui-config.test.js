@@ -121,11 +121,17 @@ test('editable preparation, capture manifest, progress, idle RX yield and pre-up
   const manifest=json(join(dir,p.experiment_batch,p.task,'sample-001','manifest.json'));
   assert.deepEqual(manifest.rx_aliases,rxAliasMap(p));assert.equal(manifest.sample_key,'261205_001');
   assert.deepEqual(state.batch_progress,{total:3,completed:1,valid:1,invalid:0,remaining:2});
-  assert.deepEqual(state.devices[1].last_sample,{sample_index:1,sample_key:'261205_001',packet_count:50,expected_count:50,yield_ratio:1,verdict:'valid'});
+  const rx1Snr = state.devices[1].last_sample.antenna_snr;
+  assert.ok(rx1Snr && rx1Snr.threshold_db === 15 && rx1Snr.usable_count === 2 && rx1Snr.antennas.length === 3);
+  assert.deepEqual(state.devices[1].last_sample,{sample_index:1,sample_key:'261205_001',packet_count:50,expected_count:50,yield_ratio:1,verdict:'valid',antenna_snr:rx1Snr});
+  assert.equal(manifest.artifacts[1].antenna_snr.usable_count, 2);
+  assert.equal(manifest.artifacts[2].antenna_snr.usable_count, 3);
   delete b.runs[0].sample_key;delete b.runs[0].rx_aliases;delete b.runs[0].metadata.wifi.rx_aliases;
   b.tagRun(manifest.id,{verdict:'invalid',note:'复核'});
   const [r]=b.snapshot().history;assert.equal(r.sample_key,'261205_001');assert.equal(r.auto_verdict,'valid');assert.equal(r.manual_overridden,true);
-  assert.deepEqual(r.rx_yields[1],{node_id:'wifi-14',rx_alias:'rx2',packet_count:50,expected_count:50,yield_ratio:1});
+  const rx2Snr = r.rx_yields[1].antenna_snr;
+  assert.ok(rx2Snr && rx2Snr.threshold_db === 15 && rx2Snr.usable_count === 3 && rx2Snr.antennas.length === 3);
+  assert.deepEqual(r.rx_yields[1],{node_id:'wifi-14',rx_alias:'rx2',packet_count:50,expected_count:50,yield_ratio:1,antenna_snr:rx2Snr});
   assert.equal(b.snapshot().batch_progress.invalid,1);
   b.controls().putProfile({...p,task:'respiration',scenario:'旧场景'},p.profile_id);
   state=b.snapshot();assert.equal(state.devices[1].last_sample,null);assert.equal(state.scenario_data,null);assert.equal(state.batch_progress.completed,0);
@@ -260,4 +266,35 @@ test('explicit targets support valid, invalid and uncaptured samples, persist, c
   assert.throws(()=>c.removeProfile(p.profile_id),{status:409});assert.throws(()=>c.setMode(undefined,1),{status:409});
   const end=Date.now()+3000;while(b.active && Date.now()<end)await delay(10);assert.equal(b.active,null);
   c.removeProfile(p.profile_id);assert.equal(b.snapshot().history.length,4);assert.deepEqual(b.snapshot().batch_samples,[]);
+});
+
+test('min_antenna_snr_db round-trips via profile API, drives mock SNR verdict, and appears in UI assets',async t=>{
+  const dir=temporary(t), p=structuredClone(profile);
+  p.profile_id='snr-check';
+  Object.assign(p.wifi,{duration_s:.04,pre_roll_ms:0,post_roll_ms:0});
+  p.analysis={...p.analysis,min_antenna_snr_db:24};
+  const b=new Workbench({fleet,profiles:[profile],captureDir:join(dir,'captures'),storePath:join(dir,'state.json'),pollMs:5});
+  const call=await httpBench(t,b);
+  assert.equal((await call('profiles','POST',p)).status,200);
+  const profilesList=(await call('profiles')).body;
+  const saved=profilesList.find(x=>x.profile_id==='snr-check');
+  assert.equal(saved.analysis.min_antenna_snr_db,24);
+  assert.equal((await call('profiles/snr-check/select','POST')).status,200);
+  for(const cmd of ['deploy','setup','preflight','start']) assert.equal((await call('commands/'+cmd,'POST')).status,200);
+  const end=Date.now()+3000;while(!b.runs.length && Date.now()<end)await delay(10);
+  const state=(await call('state')).body;
+  // At 24 dB threshold, first mock RX [9.4, 21.8, 26.3] has only 1 usable antenna -> invalid
+  assert.equal(state.history[0].verdict,'invalid');
+  assert.equal(state.history[0].rx_yields[0].antenna_snr.threshold_db,24);
+  assert.equal(state.history[0].rx_yields[0].antenna_snr.usable_count,1);
+  assert.equal(state.devices[1].last_sample.antenna_snr.usable_count,1);
+  assert.equal(state.pending_prompt,null);
+  const manifest=(await call('runs/'+state.history[0].id)).body;
+  assert.equal(manifest.artifacts[1].antenna_snr.threshold_db,24);
+  assert.equal(manifest.artifacts[1].antenna_snr.usable_count,1);
+  const configsSrc=readFileSync(new URL('../public/configs.js',import.meta.url),'utf8');
+  const consoleSrc=readFileSync(new URL('../public/console.js',import.meta.url),'utf8');
+  assert.match(configsSrc,/min_antenna_snr_db/);
+  assert.match(consoleSrc,/low_antenna_snr/);
+  assert.match(consoleSrc,/antenna_snr/);
 });

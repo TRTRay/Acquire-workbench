@@ -166,8 +166,53 @@ test('stall ignores pre/post roll and low-Hz buffer latency, imbalance uses medi
   assert.deepEqual(imbalance.reset_recommended_nodes,['rx2']);
 });
 
+function makeBfeeFrame(csi = [[50, 0], [50, 0], [50, 0]]) {
+  const nrx = 3, ntx = 1, len = 192;
+  const payload = Buffer.alloc(20 + len);
+  payload.writeUInt32LE(1000, 0);
+  payload.writeUInt16LE(1, 4);
+  payload[8] = nrx;
+  payload[9] = ntx;
+  payload[10] = 45;
+  payload[11] = 45;
+  payload[12] = 45;
+  payload.writeInt8(-92, 13);
+  payload[14] = 30;
+  payload[15] = (0 & 0x3) | ((1 & 0x3) << 2) | ((2 & 0x3) << 4);
+  payload.writeUInt16LE(len, 16);
+  payload.writeUInt16LE(0x4101, 18);
+  const bitData = payload.subarray(20);
+  const writeByte = (bitIndex, val) => {
+    const u = val & 0xff, byteIdx = bitIndex >> 3, rem = bitIndex & 7;
+    bitData[byteIdx] |= (u << rem) & 0xff;
+    if (rem > 0) bitData[byteIdx + 1] |= u >> (8 - rem);
+  };
+  let bitIndex = 0;
+  for (let sc = 0; sc < 30; sc++) {
+    bitIndex += 3;
+    for (let rx = 0; rx < 3; rx++) {
+      writeByte(bitIndex, csi[rx][0]);
+      writeByte(bitIndex + 8, csi[rx][1]);
+      bitIndex += 16;
+    }
+  }
+  const frame = Buffer.alloc(3 + payload.length);
+  frame.writeUInt16BE(payload.length + 1, 0);
+  frame[2] = 0xbb;
+  payload.copy(frame, 3);
+  return frame;
+}
+
+const repeatFrame = (frame, n) => {
+  const out = Buffer.allocUnsafe(frame.length * n);
+  for (let i = 0; i < n; i++) frame.copy(out, i * frame.length);
+  return out;
+};
+
 async function fakeFleet(t) {
-  const lab={nodes:[],timers:[],count:0,concurrent:new Set(),starts:[],stall:false,failReady:false};
+  const lab={nodes:[],timers:[],count:0,concurrent:new Set(),starts:[],stall:false,failReady:false,lowSnrNode:null};
+  const goodFrame = makeBfeeFrame([[50, 0], [50, 0], [50, 0]]);
+  const lowSnrFrame = makeBfeeFrame([[3, 0], [3, 0], [80, 0]]);
   t.after(()=>lab.timers.forEach(clearInterval));
   const script=sha(readFileSync(new URL('../agent/wimap_agent.py',import.meta.url)));
   async function handler(n,req,res) {
@@ -191,10 +236,15 @@ async function fakeFleet(t) {
       const timer=setInterval(()=>{
         if(!n.active){clearInterval(timer);return;}
         const goal=Math.min(body.count,Math.floor((performance.now()-start)/duration*body.count));
-        const frames=Buffer.alloc((goal-total)*3);for(let i=0;i<frames.length;i+=3){frames[i+1]=1;frames[i+2]=187;}
-        for(const r of lab.nodes.slice(1)){
-          if(!r.stream || (r.id==='rx2' && lab.stall && total>body.count*0.22))continue;
-          r.stream.write(frames);r.data=Buffer.concat([r.data,frames]);
+        const delta=goal-total;
+        if(delta>0){
+          const goodChunk=repeatFrame(goodFrame,delta);
+          const lowChunk=lab.lowSnrNode ? repeatFrame(lowSnrFrame,delta) : null;
+          for(const r of lab.nodes.slice(1)){
+            if(!r.stream || (r.id==='rx2' && lab.stall && total>body.count*0.22))continue;
+            const frames = r.id===lab.lowSnrNode ? lowChunk : goodChunk;
+            r.stream.write(frames);r.data=Buffer.concat([r.data,frames]);
+          }
         }
         total=goal;
         if(total===body.count){clearInterval(timer);n.active.alive=false;n.active.exit_code=0;}
@@ -240,6 +290,7 @@ test('four concurrent HTTP agents gate TX on three streams, classify stalls, res
   await b.command('start');await waitFor(()=>b.runs.length===1);
   const good=b.runs[0];assert.equal(good.verdict,'valid');assert.equal(good.artifacts.length,4);
   assert(good.artifacts.slice(1).every(a=>a.sha256_ok&&a.dat_sha256===sha(readFileSync(a.path))));
+  assert(good.artifacts.slice(1).every(a=>a.antenna_snr && a.antenna_snr.usable_count>=2 && a.antenna_snr.frames_valid>0));
   lab.stall=true;await b.command('start');await waitFor(()=>b.runs.length===2);
   const bad=b.runs[0];assert.equal(bad.sample_index,2);assert.equal(bad.verdict,'invalid');
   assert(bad.auto_report.reasons.some(r=>r.code==='rx_stall' && r.node_id==='rx2'));
@@ -258,6 +309,26 @@ test('four concurrent HTTP agents gate TX on three streams, classify stalls, res
   assert.equal(read(archived).manual_override.note,'reviewed archive');
   assert.deepEqual(lab.starts,Array(3).fill([true,true,true]));
   const restored=new Workbench(opts);assert.equal(restored.runs.length,3);assert.equal(restored.snapshot().capture_mode,'retake');
+});
+
+test('low antenna SNR marks run invalid with low_antenna_snr without recommending NIC reset',async t=>{
+  const {b,lab}=await fakeFleet(t);
+  b.plan.wifi.duration_s=0.3;
+  await ready(b);
+  lab.lowSnrNode='rx3';
+  await b.command('start');await waitFor(()=>b.runs.length===1);
+  const run=b.runs[0];
+  assert.equal(run.verdict,'invalid');
+  const reason=run.auto_report.reasons.find(r=>r.code==='low_antenna_snr');
+  assert.ok(reason,'expected low_antenna_snr reason');
+  assert.equal(reason.node_id,'rx3');
+  assert.equal(reason.metrics.usable_count,1);
+  assert.deepEqual(run.auto_report.reset_recommended_nodes,[]);
+  assert.equal(b.snapshot().pending_prompt,null);
+  const snap=b.snapshot();
+  const rx3Yield=snap.history[0].rx_yields.find(y=>y.node_id==='rx3');
+  assert.equal(rx3Yield.antenna_snr.usable_count,1);
+  assert.equal(snap.devices.find(d=>d.id==='rx3').last_sample.antenna_snr.usable_count,1);
 });
 
 test('failed RX arming releases sample, stop retry targets one node, and a manual abort persists invalid',async t=>{

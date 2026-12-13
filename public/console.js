@@ -14,7 +14,8 @@ const key = encodeURIComponent;
 const send = (path,method='POST',data) => api(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
 const button = (action,label,disabled=false,cls='') => `<button class="${cls}" data-action="${esc(action)}" ${disabled?'disabled':''}>${esc(label)}</button>`;
 const reasons = { integrity:'DAT 不完整或 SHA-256 校验失败', aborted_by_user:'操作者中止采集', tx_incomplete:'TX 未完成发送',
-  rx_stall:'TX 发送期间 RX 断流', low_packet_yield:'收包率低于阈值', rx_imbalance:'收包数偏离 RX 中位数' };
+  rx_stall:'TX 发送期间 RX 断流', low_packet_yield:'收包率低于阈值', rx_imbalance:'收包数偏离 RX 中位数',
+  low_antenna_snr:'可用天线不足 2 根（SNR 低于阈值）' };
 const reasonList = rows => (rows ?? []).map(r => `<small>${esc(r.node_id)} ${esc(reasons[r.code] ?? r.message)}</small>`).join('');
 function eventMessage(message) {
   const actions={deploy:'部署 Agent',setup:'配置网卡',configure:'配置网卡',preflight:'采前自检',Finish:'收尾校验','Reset NIC':'重置网卡'};
@@ -29,7 +30,25 @@ function eventMessage(message) {
     .replace(/^(WiFi transmitter|Intel 5300 receiver|Trajectory node) registered\.$/,(_,d)=>({'WiFi transmitter':'WiFi 发射机','Intel 5300 receiver':'Intel 5300 接收机','Trajectory node':'轨迹节点'})[d]+'已登记');
 }
 const verdict = r => `<span class="badge ${esc(r.verdict)}">${({valid:'正常',invalid:'废片'})[r.verdict] ?? '未分析'}</span>${r.manual_overridden?' <span class="badge neutral">人工覆写</span>':''}`;
-const yields = rows => (rows ?? []).map(r => `<div class="yield-line"><b>${esc(r.rx_alias.toUpperCase())}</b> <span>${num(r.packet_count)} / ${num(r.expected_count)}</span> <strong>${percent(r.yield_ratio)}</strong></div>`).join('');
+function antennas(snr, compact = false) {
+  if (!snr || !Array.isArray(snr.antennas)) return '';
+  const db = v => Number.isFinite(v) ? v.toFixed(1) + ' dB' : '—';
+  const total = snr.nrx || snr.antennas.length || 3;
+  const usable = Number.isFinite(snr.usable_count) ? snr.usable_count : snr.antennas.filter(a => a.usable).length;
+  const minUsable = snr.min_usable_antennas ?? 2;
+  const thr = Number.isFinite(snr.threshold_db) ? snr.threshold_db : 15;
+  if (compact === true) {
+    return `<span class="snr-compact" title="${esc('阈值 >= '+num(thr)+' dB · '+usable+'/'+total+' 可用')}">${snr.antennas.map(a =>
+      `<span class="ant-pill ${a.usable?'ok':'bad'}">${esc(a.label)}${a.usable?'✓':'×'}</span>`).join('')}</span>`;
+  }
+  if (compact === 'detail') {
+    return `<div class="snr-pills">${snr.antennas.map(a =>
+      `<span class="ant-pill ${a.usable?'ok':'bad'}">${esc(a.label)} ${esc(db(a.snr_db))}</span>`).join('')}<span class="snr-meta">· ${usable}/${total} 可用</span></div>`;
+  }
+  return `<div class="snr-block"><div class="snr-head"><span>天线 SNR (≥ ${esc(num(thr))} dB)</span><span class="badge ${usable>=minUsable?'valid':'invalid'}">${usable}/${total} 可用</span></div><div class="snr-pills">${snr.antennas.map(a =>
+    `<span class="ant-pill ${a.usable?'ok':'bad'}">${esc(a.label)} ${esc(db(a.snr_db))} · ${a.usable?'可用':'不可用'}</span>`).join('')}</div></div>`;
+}
+const yields = (rows, detail = false) => (rows ?? []).map(r => `<div class="yield-item"><div class="yield-line"><b>${esc(r.rx_alias.toUpperCase())}</b> <span>${num(r.packet_count)} / ${num(r.expected_count)}</span> <strong>${percent(r.yield_ratio)}</strong>${!detail && r.antenna_snr ? antennas(r.antenna_snr, true) : ''}</div>${detail && r.antenna_snr ? antennas(r.antenna_snr, 'detail') : ''}</div>`).join('');
 const kpi = (label,value,detail='',attrs='') => `<article class="metric" ${attrs}><div class="metric-label">${label}</div><strong>${value}</strong>${detail}</article>`;
 
 // Static assets can be reloaded while a Phase 2 controller is still serving its older snapshot.
@@ -99,6 +118,7 @@ export function mountConsole(initial) {
     <div class="packet-line"><span>${tx?'预计发送进度':state.active?'实时收包':last?'最近样本 #'+sample(last.sample_index):'累计收包'}</span><b>${num(count)} / ${num(total)}</b></div>
     <progress value="${count ?? 0}" max="${total}" aria-label="${tx?'预计发送进度':'收包进度'}"></progress>
     ${tx?'':`<div class="spark" aria-label="500 ms 收包时间桶">${buckets.map(b=>`<i title="${num(b.packets)} 包" style="height:${Math.max(3,100*b.packets/max)}%"></i>`).join('')}</div><small class="spark-caption">500 ms / 桶</small>`}
+    ${tx || !last?.antenna_snr ? '' : antennas(last.antenna_snr)}
     ${live.stalled?'<span class="badge invalid">RX 断流</span>':''}${d.detail?'<p class="node-detail">'+esc(d.detail)+'</p>':''}
     <div class="node-actions">${button('reset/'+d.id,'重置网卡',!editable(state.phase))}${button('logs/'+d.id,'节点日志')}</div></article>`;
   }
@@ -154,7 +174,7 @@ export function mountConsole(initial) {
     $('back-latest').hidden=!r || selectedSampleIndex===state.latest_sample_index;
     $('analysis').innerHTML=r ? `<b class="mono">${esc(r.sample_key)} / #${sample(r.sample_index)}</b>
       <p><span class="badge neutral">第 ${r.attempt ?? 1} 次 · 共 ${r.total_attempts ?? r.attempt ?? 1} 次尝试</span></p>
-      <div class="quality-block"><h3>系统默认质检</h3>${verdict({verdict:r.auto_verdict ?? r.verdict})}${yields(r.rx_yields)}
+      <div class="quality-block"><h3>系统默认质检</h3>${verdict({verdict:r.auto_verdict ?? r.verdict})}${yields(r.rx_yields,true)}
       <p>${esc(r.summary)}</p>${reasonList(r.reasons)}</div>
       <div class="quality-block"><h3>当前生效状态</h3><span class="badge ${r.verdict}">${r.verdict==='valid'?'正常':'待重采'}</span>${r.manual_overridden?' <span class="badge neutral">人工覆写</span>':''}</div>` : '本批次尚无已采样本';
     $('tag-form').hidden=!r;
@@ -195,7 +215,7 @@ export function mountConsole(initial) {
     const hasNext=indices.length>pageSize;
     $('sample-rows').innerHTML=indices.slice(0,pageSize).map(i=>{
       const r=records.get(i), target=i===state.next_index, inspected=r && i===selectedSampleIndex;
-      const rates=r?.rx_yields?.map(y=>esc(y.rx_alias)+' '+percent(y.yield_ratio)).join(' · ') ?? '';
+      const rates=r?.rx_yields?.map(y=>esc(y.rx_alias)+' '+percent(y.yield_ratio)+(y.antenna_snr?' '+antennas(y.antenna_snr,true):'')).join(' · ') ?? '';
       return `<tr data-sample-index="${i}" ${r?'tabindex="0" aria-selected="'+Boolean(inspected)+'"':''} class="${target?'next-sample ':''}${inspected?'inspected-sample':''}">
         <td><b class="mono">#${sample(i)}</b><small class="mono">${esc(r?.sample_key ?? state.batch_tag+'_'+sample(i))}</small>${target?'<span class="badge target-badge">'+(state.next_is_retake?'下次重采':'下次采集')+'</span>':''}</td>
         <td>${r?'第 '+(r.attempt ?? 1)+' 次':'未采'}</td><td>${r?'<span class="quality-label">质检: '+((r.auto_verdict ?? r.verdict)==='valid'?'正常':'废片')+'</span><small>'+rates+'</small>':'—'}</td>
